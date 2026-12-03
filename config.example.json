@@ -1,8 +1,12 @@
 {
-  "_comment": "Example configuration for desktop-automation. Copy this file to config.json next to the scripts and edit the values. All sections are optional: missing sections fall back to defaults in config.py. Currently active sections: protected_dirs, trash.batch_limit, colour_thresholds, verify_region.min_proportion. Reserved for future use: allowed_apps, require_confirm_actions, dpi.",
+  "_comment": "Example configuration for desktop-automation. Copy this file to config.json next to the scripts and edit the values. All sections are optional: missing sections fall back to defaults in config.py. Active sections: protected_dirs, trash.batch_limit, colour_thresholds, verify_region.min_proportion, allowed_apps, audit. Reserved for future use: require_confirm_actions, dpi.",
   "allowed_apps": [
     "WeChat"
   ],
+  "audit": {
+    "enabled": false,
+    "path": null
+  },
   "colour_thresholds": {
     "emoji_yellow": {
       "b_max": 140,

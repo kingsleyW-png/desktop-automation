@@ -31,7 +31,7 @@ import os
 import sys
 
 SERVER_NAME = "desktop-automation"
-SERVER_VERSION = "0.2.1"
+SERVER_VERSION = "0.3.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 _TOOLS_CACHE: list[dict] | None = None
@@ -96,7 +96,7 @@ def _fallback_tools() -> list[dict]:
     """Minimal built-in tool list, used only when tools.json is missing.
 
     Kept deliberately small: name, description and the required arguments
-    of each of the 17 tools this server can dispatch.
+    of each of the 24 tools this server can dispatch.
     """
     def tool(name: str, description: str,
              props: dict | None = None, required: list | None = None) -> dict:
@@ -119,6 +119,10 @@ def _fallback_tools() -> list[dict]:
              {"x": integer, "y": integer, "dry_run": boolean}, ["x", "y"]),
         tool("mouse_click", "Left-click, optionally at given coordinates.",
              {"x": integer, "y": integer, "dry_run": boolean}),
+        tool("mouse_doubleclick", "Double left-click, optionally at given coordinates.",
+             {"x": integer, "y": integer, "interval": number, "dry_run": boolean}),
+        tool("mouse_rightclick", "Right-click, optionally at given coordinates.",
+             {"x": integer, "y": integer, "dry_run": boolean}),
         tool("mouse_drag", "Drag from (x1, y1) to (x2, y2).",
              {"x1": integer, "y1": integer, "x2": integer, "y2": integer,
               "dry_run": boolean}, ["x1", "y1", "x2", "y2"]),
@@ -135,14 +139,31 @@ def _fallback_tools() -> list[dict]:
               "append": boolean}, ["keyword", "text"]),
         tool("keyboard_read", "Read the text of a window's Edit control.",
              {"keyword": string}, ["keyword"]),
+        tool("keyboard_hotkey", "Send a keyboard shortcut or special key (e.g. ['ctrl', 'l'] or ['enter']).",
+             {"keys": {"type": "array", "items": {"type": "string"}},
+              "window": string, "dry_run": boolean}, ["keys"]),
         tool("ui_window", "Enumerate top-level windows with visibility and rectangles.",
              {"keyword": string}),
+        tool("ui_activate", "Restore and bring a target window to the front, verifying foreground ownership.",
+             {"keyword": string, "timeout": number}, ["keyword"]),
         tool("ui_highlight", "Detect the highlighted row of a list in a screenshot.",
              {"image": string, "box": string, "color": string,
               "threshold": integer}, ["image", "box"]),
         tool("ui_check", "Verify that expected content has appeared in a screenshot region before sending.",
              {"image": string, "box": string, "mode": string, "color": string,
               "threshold": number}, ["image", "box"]),
+        tool("ui_wait", "Wait until a screen region changes persistently (anti-flicker).",
+             {"box": string, "timeout": number, "interval": number,
+              "min_changed": integer}, ["box"]),
+        tool("ui_snapshot", "Capture a Windows UIA element snapshot (with optional browser_dom filter and numbered Set-of-Mark screenshot).",
+             {"window": string, "browser_dom": boolean,
+              "max_depth": integer, "max_elements": integer,
+              "annotate": string}),
+        tool("ui_click_element", "Discover-then-act UIA click with Pre-Action Perception Guard (foreground, enabled, drift check).",
+             {"window": string, "element_id": integer, "name": string,
+              "control_type": string, "exact": boolean, "browser_dom": boolean,
+              "expected_rect": string, "max_drift_px": number,
+              "dry_run": boolean}),
         tool("desktop_scan", "Read-only scan of a directory (top-level files only).",
              {"target": string,
               "ext": {"type": "array", "items": {"type": "string"}},
@@ -255,6 +276,28 @@ def handle_mouse_click(args: dict) -> dict:
         _as_bool(args.get("dry_run"))))
 
 
+def handle_mouse_doubleclick(args: dict) -> dict:
+    mc = _import("mouse_controller")
+    x = args.get("x")
+    y = args.get("y")
+    interval = args.get("interval")
+    kwargs = {"dry_run": _as_bool(args.get("dry_run"))}
+    if interval is not None:
+        kwargs["interval"] = float(interval)
+    return _mouse_result(mc.doubleclick(
+        None if x is None else int(x), None if y is None else int(y),
+        **kwargs))
+
+
+def handle_mouse_rightclick(args: dict) -> dict:
+    mc = _import("mouse_controller")
+    x = args.get("x")
+    y = args.get("y")
+    return _mouse_result(mc.rightclick(
+        None if x is None else int(x), None if y is None else int(y),
+        _as_bool(args.get("dry_run"))))
+
+
 def handle_mouse_drag(args: dict) -> dict:
     x1 = int(_require(args, "x1"))
     y1 = int(_require(args, "y1"))
@@ -322,11 +365,55 @@ def handle_keyboard_read(args: dict) -> dict:
     return {"ok": True, **result}
 
 
+def handle_keyboard_hotkey(args: dict) -> dict:
+    keys = _require(args, "keys")
+    if isinstance(keys, str):
+        keys = [k.strip() for k in keys.replace("+", " ").split() if k.strip()]
+    if not isinstance(keys, list) or not keys:
+        raise ValueError("keys must be a non-empty array of key names")
+    window = args.get("window")
+    dry_run = _as_bool(args.get("dry_run"))
+    ki = _import("keyboard_input")
+    result = ki.hotkey(
+        [str(k) for k in keys],
+        keyword=str(window) if window is not None else None,
+        dry_run=dry_run,
+    )
+    if not isinstance(result, dict):
+        return _error(f"hotkey returned an unexpected value: {result!r}")
+    return result
+
+
 def handle_ui_window(args: dict) -> dict:
     ud = _import("ui_detect")
     keyword = args.get("keyword")
     found = ud.windows(keyword if keyword is None else str(keyword))
     return {"ok": True, "windows": found, "count": len(found)}
+
+
+def handle_ui_activate(args: dict) -> dict:
+    keyword = str(_require(args, "keyword"))
+    timeout = args.get("timeout")
+    ki = _import("keyboard_input")
+    ud = _import("ui_detect")
+    hwnd, err = ki.resolve_window(keyword)
+    if err is not None or hwnd is None:
+        return {"ok": False, **(err or {"error": f"window not found: {keyword}"})}
+    try:
+        cfg = _import("config")
+        title = ki._window_title(hwnd) or keyword
+        allowed, reason = cfg.check_allowed_app(title)
+        if not allowed:
+            return {"ok": False, "error": reason}
+    except Exception:  # noqa: BLE001
+        pass
+    kwargs = {}
+    if timeout is not None:
+        kwargs["timeout"] = float(timeout)
+    result = ud.activate(hwnd, **kwargs)
+    if not isinstance(result, dict):
+        return _error(f"activate returned an unexpected value: {result!r}")
+    return result
 
 
 def handle_ui_highlight(args: dict) -> dict:
@@ -416,6 +503,57 @@ def handle_ui_check(args: dict) -> dict:
     return {"ok": True, **result}
 
 
+def handle_ui_wait(args: dict) -> dict:
+    box = str(_require(args, "box"))
+    timeout = float(args.get("timeout", 6.0))
+    interval = float(args.get("interval", 0.5))
+    min_changed = args.get("min_changed")
+    if min_changed is not None:
+        min_changed = int(min_changed)
+    ud = _import("ui_detect")
+    result = ud.wait_for_change(
+        box, timeout=timeout, interval=interval, min_changed=min_changed
+    )
+    if not isinstance(result, dict):
+        return _error(f"wait_for_change returned an unexpected value: {result!r}")
+    if "error" in result:
+        return {"ok": False, **result}
+    return {"ok": True, **result}
+
+
+def handle_ui_snapshot(args: dict) -> dict:
+    uia = _import("uia_inspector")
+    window = args.get("window")
+    annotate = args.get("annotate")
+    return uia.snapshot(
+        str(window) if window is not None else None,
+        browser_dom=_as_bool(args.get("browser_dom")),
+        max_depth=int(args.get("max_depth", uia.DEFAULT_MAX_DEPTH)),
+        max_elements=int(args.get("max_elements", uia.DEFAULT_MAX_ELEMENTS)),
+        annotate=str(annotate) if annotate is not None else None,
+    )
+
+
+def handle_ui_click_element(args: dict) -> dict:
+    uia = _import("uia_inspector")
+    window = args.get("window")
+    eid = args.get("element_id")
+    name = args.get("name")
+    ctype = args.get("control_type")
+    exp_rect = args.get("expected_rect")
+    return uia.click_element(
+        str(window) if window is not None else None,
+        element_id=int(eid) if eid is not None else None,
+        name=str(name) if name is not None else None,
+        control_type=str(ctype) if ctype is not None else None,
+        exact=_as_bool(args.get("exact")),
+        browser_dom=_as_bool(args.get("browser_dom")),
+        expected_rect=exp_rect,
+        max_drift_px=float(args.get("max_drift_px", uia.DEFAULT_MAX_DRIFT_PX)),
+        dry_run=_as_bool(args.get("dry_run")),
+    )
+
+
 def handle_desktop_scan(args: dict) -> dict:
     target = str(_require(args, "target"))
     exts = args.get("ext", args.get("exts"))
@@ -484,15 +622,22 @@ def handle_launcher_check(args: dict) -> dict:
 _HANDLERS = {
     "mouse_move": handle_mouse_move,
     "mouse_click": handle_mouse_click,
+    "mouse_doubleclick": handle_mouse_doubleclick,
+    "mouse_rightclick": handle_mouse_rightclick,
     "mouse_drag": handle_mouse_drag,
     "mouse_scroll": handle_mouse_scroll,
     "mouse_position": handle_mouse_position,
     "keyboard_api_write": handle_keyboard_api_write,
     "keyboard_write": handle_keyboard_write,
     "keyboard_read": handle_keyboard_read,
+    "keyboard_hotkey": handle_keyboard_hotkey,
     "ui_window": handle_ui_window,
+    "ui_activate": handle_ui_activate,
     "ui_highlight": handle_ui_highlight,
     "ui_check": handle_ui_check,
+    "ui_wait": handle_ui_wait,
+    "ui_snapshot": handle_ui_snapshot,
+    "ui_click_element": handle_ui_click_element,
     "desktop_scan": handle_desktop_scan,
     "desktop_screenshot": handle_desktop_screenshot,
     "clipboard_get": handle_clipboard_get,
@@ -555,6 +700,11 @@ def _handle_request(request: dict) -> dict | None:
             outcome = _error(f"{type(exc).__name__}: {exc}")
         if not isinstance(outcome, dict):
             outcome = _error(f"handler returned an unexpected value: {outcome!r}")
+        try:
+            cfg = _import("config")
+            cfg.record_audit_event(name, arguments, outcome)
+        except Exception:  # noqa: BLE001 - audit failure must never break tool call
+            pass
         return result({
             "content": [{
                 "type": "text",

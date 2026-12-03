@@ -1,176 +1,170 @@
 # desktop-automation
 
-A safety-first Windows desktop-automation skill: mouse control, keyboard
-input, UI state detection, file scanning, screenshots, and process
-management for AI agents that operate a Windows desktop on the user's
-behalf.
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6.svg)](#requirements)
+[![MCP: 24 Tools](https://img.shields.io/badge/MCP-24%20tools%20%28zero--dep%20server%29-7C3AED.svg)](tools.json)
 
-Works with any agent host that can load a skill (SKILL.md) and run Python
-scripts — WorkBuddy, Claude Code, Cursor, or plain scripts. See
-[SKILL.md](SKILL.md) for the agent-facing rules; this README is for the
-human setting it up.
+**Safety-first, OS-native Windows desktop automation skill & MCP server for AI agents.**
 
-## Features
+Give your AI agent verified mouse control, API-first keyboard input, Windows UI Automation (UIA) semantic element snapshots, numbered Set-of-Mark screenshots, pre-action perception guards, and Recycle Bin–only file safety — **without injecting scripts into web pages or relying on fragile visual coordinate guessing**.
 
-- **Mouse**: move, click, double-click, right-click, drag, scroll, with a
-  Failsafe emergency stop (mouse to the top-left corner) and `--dry-run`
-  preview. Coordinates are validated against the multi-monitor virtual
-  screen and the landing position is verified after a move.
-- **Keyboard**: API direct write (`WM_SETTEXT`, no focus needed),
-  clipboard paste, and simulated keystrokes. Self-drawn controls
-  (Qt / Chromium apps) fall back automatically to clipboard paste.
-- **UI detection**: window visibility and rectangle probing, foreground
-  checks, colour-region and highlighted-row detection, regular-grid
-  centre detection, pre-send content verification, render-wait retries,
-  and single-process atomic flows for temporary popups.
-- **Tools**: window enumeration, control-text reading, read-only
-  directory scan, screenshots (full screen, region, or monitor),
-  clipboard read/write, system information, safe deletion to the
-  Recycle Bin.
-- **Processes**: launching GUI programs that must stay alive across
-  commands, with a liveness check.
-- **MCP server**: `mcp_server.py` exposes the same capabilities over the
-  Model Context Protocol; the exact tool list is declared in
-  `tools.json` (see also `mcp.example.json` for a sample configuration).
+Works out of the box with **Antigravity**, **Claude Desktop / Claude Code**, **Cursor**, **WorkBuddy**, or standalone Python scripts. See [SKILL.md](SKILL.md) for the agent-facing rules; this README is for humans setting it up.
+
+---
+
+## Why `desktop-automation`?
+
+| Principle | How it works |
+|---|---|
+| **OS-native, zero script injection** | Operates real Windows apps and browsers at the OS / UIA accessibility layer (`RootWebArea` DOM scoping), never injecting scripts into pages. |
+| **Hybrid UIA + Pixel grounding** | Semantic Windows UIA tree + Pillow numbered **Set-of-Mark** screenshots (`uia_inspector.py`), backed by programmatic pixel detection (`ui_detect.py`). |
+| **Pre-Action Perception Guards** | `ui_click_element` re-verifies foreground window ownership, control enabled state, and aborts (`drift_detected=true`) if a live element moved beyond `max_drift_px`. |
+| **API-first typing & clipboard safety** | Prefers `WM_SETTEXT` via `SendMessageTimeoutW` (focus-independent, verified by read-back); auto-falls back to clipboard paste with save/verify/restore without wiping non-text clipboards. |
+| **Zero-dependency MCP server** | `mcp_server.py` speaks JSON-RPC 2.0 over stdio using pure Python stdlib (24 tools declared in `tools.json`) with lazy imports and structured `isError` responses. |
+| **Hard safety boundaries** | Failsafe corner `(0, 0)` rejection, 2px mouse landing verification, `allowed_apps` allowlist, redacted JSONL audit trail, Recycle Bin–only `trash` (no symlinks, batch ≤ 10), and mandatory human handoff for logins / 2FA / CAPTCHAs. |
+
+---
+
+## Architecture
+
+```text
+Agent Host (Antigravity / Claude / Cursor / WorkBuddy)
+   │
+   ├── MCP stdio (mcp_server.py — 24 tools, pure stdlib, audit log)
+   └── CLI / Skill (SKILL.md + references/)
+          │
+          ├── uia_inspector.py      Windows UIA tree, --browser-dom, Set-of-Mark, drift-guarded click
+          ├── ui_detect.py          Window activate/probe, pixel verify_region, highlight, grid, wait
+          ├── keyboard_input.py     WM_SETTEXT (2s timeout), clipboard fallback, UTF-16LE SendInput, safe hotkey
+          ├── mouse_controller.py   Multi-monitor virtual screen, (0,0) failsafe, <=2px landing retry
+          ├── desktop_automation.py doctor, scan (read-only), screenshot, clipboard, sysinfo, safe trash
+          ├── detached_launcher.py  GUI process launcher & liveness check (--pid / name)
+          ├── dpi_utils.py          Per-Monitor V2 DPI awareness & virtual screen bounds
+          └── config.py             Optional config.json loader, allowed_apps policy, JSONL audit trail
+```
+
+---
 
 ## Requirements
 
-- Windows 10/11
-- Python >= 3.10
-- Dependencies in `requirements.txt`: `pyautogui`, `pyperclip`,
-  `Pillow`, `psutil`, `openpyxl`, `watchdog`, `requests`, `send2trash`
+- **OS**: Windows 10 / 11 (pure logic tests and `mcp_server.py` `tools/list` also run on Linux/macOS)
+- **Python**: >= 3.10
+- **Core dependencies** (`requirements.txt`): `pyautogui`, `pyperclip`, `Pillow`, `psutil`, `openpyxl`, `watchdog`, `requests`, `send2trash`
+- **Optional extras** (`pyproject.toml`):
+  - `uia`: `uiautomation>=2.0.18` (Apache-2.0) — enables `uia_inspector.py` (`ui_snapshot` / `ui_click_element`)
+  - `fast-vision`: `numpy>=1.26.0` — vectorized pixel detection in `ui_detect.py`
+
+---
 
 ## Install
 
-### (a) WorkBuddy
+### (a) MCP Server (Antigravity / Claude Desktop / Cursor)
 
-In PowerShell, from the repository root:
+1. Clone the repository and create a virtual environment:
+
+```powershell
+git clone https://github.com/kingsleyW-png/desktop-automation.git
+cd desktop-automation
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\pip install uiautomation   # optional: enables UIA snapshot & browser DOM
+```
+
+2. Add `desktop-automation` to your MCP config (e.g. `~/.gemini/config/mcp_config.json` for Antigravity, `claude_desktop_config.json` for Claude Desktop, or Cursor MCP settings — see [mcp.example.json](mcp.example.json)):
+
+```json
+{
+  "mcpServers": {
+    "desktop-automation": {
+      "command": "C:/path/to/desktop-automation/.venv/Scripts/python.exe",
+      "args": ["C:/path/to/desktop-automation/mcp_server.py"]
+    }
+  }
+}
+```
+
+### (b) WorkBuddy / Skill Host (PowerShell)
+
+From the repository root:
 
 ```powershell
 ./install.ps1
 ```
 
-This copies the skill into `~/.workbuddy/skills/desktop-automation/`
-and creates a `.venv` there with the dependencies. Without `-Force`
-it refuses to overwrite an existing install; with `-Force` it backs
-the existing directory up first, then overwrites.
+This copies the skill into `~/.workbuddy/skills/desktop-automation/` and creates a `.venv` inside it. Without `-Force` it refuses to overwrite an existing install; with `-Force` it backs up the existing directory first. Pass `-TargetDir <path>` to install into another skill host (e.g. `~/.claude/skills/desktop-automation`).
 
-### (b) Claude Code / Cursor
-
-Copy the repository into the host's skill directory, for example:
-
-```bash
-cp -r desktop-automation ~/.claude/skills/desktop-automation/
-```
-
-(Cursor uses its equivalent skill directory.) Then create a virtual
-environment inside it and install the dependencies:
-
-```bash
-cd ~/.claude/skills/desktop-automation
-python -m venv .venv
-.venv/Scripts/pip install -r requirements.txt
-```
-
-Restart the host or reload skills, and the agent can load `SKILL.md`.
-
-### (c) Generic pip install (scripts only, no agent host)
-
-```bash
-git clone https://github.com/kingsleyW-png/desktop-automation.git
-cd desktop-automation
-python -m venv .venv
-.venv/Scripts/pip install -r requirements.txt
-```
-
-Then run the scripts directly, e.g.
-`.venv/Scripts/python mouse_controller.py position`.
-
-> The `.py` scripts live flat in the repository root, and `install.ps1`
-> copies them flat into the install target, so the command paths in
-> `SKILL.md` match the installed layout.
-
-## Quick start
-
-Once the skill is loaded, the agent drives the scripts for you. Examples
-of what it can do:
+### (c) Environment Self-Check
 
 ```powershell
-# Mouse
-.venv/Scripts/python mouse_controller.py move 100 200
-.venv/Scripts/python mouse_controller.py click 100 200
-
-# UI detection (never click on coordinates estimated from a screenshot)
-.venv/Scripts/python ui_detect.py window Notepad
-.venv/Scripts/python ui_detect.py highlight shot.png 630,34,870,680
-.venv/Scripts/python ui_detect.py grid shot.png 660,110,1130,430 --color yellow
-.venv/Scripts/python ui_detect.py check shot.png 878,524,1438,634 --color yellow --threshold 15
-
-# Typing (API direct write first; self-drawn controls fall back automatically)
-.venv/Scripts/python keyboard_input.py api "Notepad" "text to type"
-.venv/Scripts/python keyboard_input.py write "My App" "hello" --focus 1100 580
-.venv/Scripts/python keyboard_input.py read "Notepad"
-
-# Read-only scan, screenshot, system info
-.venv/Scripts/python desktop_automation.py scan <directory>
-.venv/Scripts/python desktop_automation.py screenshot <path>
-.venv/Scripts/python desktop_automation.py sysinfo
+.venv\Scripts\python desktop_automation.py doctor
 ```
 
-For the full rules, see [SKILL.md](SKILL.md), and the detail pages
-[references/keyboard.md](references/keyboard.md) and
-[references/ui-detection.md](references/ui-detection.md).
+---
 
-## Safety rules
+## Quick Start
 
-- Typing defaults to API direct write, which does not depend on window
-  focus; self-drawn controls fall back to clipboard paste.
-- Click coordinates always come from programmatic pixel / Win32 data —
-  never from visually estimating a screenshot.
-- Before any send / submit action, the agent must verify the window or
-  conversation title and the input-field content; if verification fails
-  it stops instead of sending.
-- Scans of personal directories (Desktop / Downloads / Documents) are
-  read-only: no moving or deleting.
-- Deletion goes to the Recycle Bin, needs `--yes` confirmation, and is
-  limited to 10 items per batch.
-- Never enter credentials without the user's explicit approval; the user
-  completes 2FA / device verification themselves.
-- Deploy / release / publish operations need the user's confirmation
-  first.
+```powershell
+# 1. Semantic UIA snapshot + browser DOM extraction + Set-of-Mark screenshot
+.venv/Scripts/python uia_inspector.py snapshot --window Chrome --browser-dom --annotate shot_som.png
+.venv/Scripts/python uia_inspector.py click --window Chrome --id 12 --dry-run
+
+# 2. Mouse control (virtual-screen validated, landing verified <= 2px)
+.venv/Scripts/python mouse_controller.py move 100 200 --dry-run
+.venv/Scripts/python mouse_controller.py click 100 200
+
+# 3. Keyboard (API direct write first; auto-fallback; safe hotkeys)
+.venv/Scripts/python keyboard_input.py api "Notepad" "text to type"
+.venv/Scripts/python keyboard_input.py write "My App" "hello" --focus 1100 580
+.venv/Scripts/python keyboard_input.py hotkey ctrl l --window Chrome --dry-run
+.venv/Scripts/python keyboard_input.py read "Notepad"
+
+# 4. Programmatic UI detection & pre-send check
+.venv/Scripts/python ui_detect.py window Notepad
+.venv/Scripts/python ui_detect.py activate Notepad
+.venv/Scripts/python ui_detect.py check shot.png 878,524,1438,634
+.venv/Scripts/python ui_detect.py wait 558,34,1454,682 --timeout 6
+
+# 5. Read-only scan, screenshot, system info, doctor
+.venv/Scripts/python desktop_automation.py scan <directory>
+.venv/Scripts/python desktop_automation.py screenshot shot.png
+.venv/Scripts/python desktop_automation.py sysinfo
+.venv/Scripts/python desktop_automation.py doctor
+```
+
+---
+
+## Configuration (`config.json`)
+
+Copy [config.example.json](config.example.json) to `config.json` next to the scripts to customize:
+
+- **`allowed_apps`**: non-empty allowlist of window title substrings (e.g. `["Chrome", "Notepad"]`); operations targeting windows outside the list are refused.
+- **`audit`**: `{"enabled": true, "path": null}` enables redacted JSONL action logging (default `~/.desktop-automation/audit.jsonl`).
+- **`protected_dirs` / `trash.batch_limit`**: customize protected paths and max batch size for `trash`.
+- **`colour_thresholds` / `verify_region.min_proportion`**: tune pixel detection for dark themes or other apps.
+
+---
+
+## Safety Rules
+
+- **Programmatic coordinates only**: click targets come from UIA snapshots or programmatic pixel / Win32 data — never visually estimated off a screenshot.
+- **Verify before sending**: before any submit/send action, verify window/conversation title and input content (`ui_check`); stop if verification fails.
+- **Human handoff for auth & challenges**: never enter credentials without explicit user approval; logins, 2FA, device verification, and CAPTCHAs are always completed by the user.
+- **Recycle Bin only**: `trash` refuses symlinks and directories, requires `--yes`, caps batches at 10, and protects `Desktop / Downloads / Documents` subtrees plus top-level home files.
+- **Blocked dangerous hotkeys**: `keyboard_hotkey` blocks OS lock/interrupt combos (`Ctrl+Alt+Del`, `Win+L`).
+
+---
 
 ## Testing
 
-Unit tests live in `tests/` (`tests/test_precision.py`) and run on Linux
-as well as Windows — Windows-only cases are skipped there:
+Unit tests live in `tests/` (`tests/test_precision.py` and `tests/test_public.py`) and run cleanly on both **Windows** and **Linux**:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-See [TEST_REPORT.md](TEST_REPORT.md) for the 2026-12-03 end-to-end test
-record: two messaging-app tests, seven classes of misrecognition found,
-and the fixes they led to. See [CHANGELOG.md](CHANGELOG.md) for what
-changed in each release.
+See [TEST_REPORT.md](TEST_REPORT.md) for the end-to-end verification record and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
-## Migration notes
+## License
 
-- **From 0.1.0**: the 0.2.0 precision patch tightened `trash`, `scan`,
-  `screenshot`, `sysinfo`, clipboard handling, mouse forwarding, UI
-  detection, and the launcher (see [CHANGELOG.md](CHANGELOG.md)). No
-  command-line interface changed, but `trash` now refuses symlinks and
-  needs `--allow-protected` under protected directories, and
-  `screenshot` only accepts png/jpg/bmp output.
-- **Moving to a new machine**: copy the whole directory to the new
-  machine and run `install.ps1` (WorkBuddy) or repeat the manual install
-  above. Or clone from GitHub and install.
-- **Generalization**: earlier versions were written for a single user
-  and host (WorkBuddy, with personal trigger phrases and login rules).
-  The current version is host-neutral and in English throughout; the
-  WorkBuddy-specific notes now live in the "Host notes" section of
-  `SKILL.md`. If you relied on the old personal trigger phrases, use the
-  generic ones instead, e.g. "operate my computer" or "click this".
-
-## Licence
-
-MIT.
+[MIT](LICENSE)

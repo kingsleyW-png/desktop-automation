@@ -71,6 +71,12 @@ try:
 except Exception:  # noqa: BLE001
     pyperclip = None  # type: ignore[assignment]
 
+try:
+    from config import check_allowed_app as _check_allowed_app
+except ImportError:
+    def _check_allowed_app(title: str | None) -> tuple[bool, str | None]:
+        return True, None
+
 # ---------------------------------------------------------------------------
 # DPI 感知：优先用仓库 dpi_utils，不存在时用内置后备实现。
 # ---------------------------------------------------------------------------
@@ -565,6 +571,11 @@ def api_write(keyword: str | None = None, text: str = "", append: bool = False,
     if u is None:
         return {"ok": False, "method": "api", "error": "仅支持 Windows：当前平台无 user32"}
     _parent, edit, err = _resolve_edit(keyword, parent_hwnd, edit_hwnd)
+    if _parent is not None or keyword:
+        title_check = _window_title(_parent) if _parent is not None else (keyword or "")
+        allowed, reason = _check_allowed_app(title_check or keyword)
+        if not allowed:
+            return {"ok": False, "method": "api", "error": reason}
     if err is not None:
         return {"ok": False, "method": "api", **err}
 
@@ -837,6 +848,128 @@ def keys_text(text: str, keyword: str | None = None, hwnd: int | None = None) ->
     return info
 
 
+_BLOCKED_HOTKEYS = frozenset({
+    frozenset({"ctrl", "alt", "delete"}),
+    frozenset({"ctrl", "alt", "del"}),
+    frozenset({"win", "l"}),
+    frozenset({"winleft", "l"}),
+    frozenset({"winright", "l"}),
+})
+
+
+def _window_title(hwnd: int) -> str:
+    if u is None or not hwnd:
+        return ""
+    try:
+        n = u.GetWindowTextLengthW(hwnd)
+        if not n:
+            return ""
+        buf = ctypes.create_unicode_buffer(n + 1)
+        u.GetWindowTextW(hwnd, buf, n + 1)
+        return buf.value
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def hotkey(
+    keys: list[str] | tuple[str, ...],
+    keyword: str | None = None,
+    hwnd: int | None = None,
+    dry_run: bool = False,
+) -> dict:
+    """Send a keyboard shortcut or special key (e.g. ['ctrl', 'l'] or ['enter']).
+
+    - Rejects empty key lists and blocked OS-level combos (Ctrl+Alt+Del, Win+L).
+    - Enforces configured ``allowed_apps`` when a target or foreground window
+      is resolved.
+    - When *keyword* or *hwnd* is given, activates and verifies foreground
+      ownership before pressing keys (unless dry_run=True).
+    """
+    if not isinstance(keys, (list, tuple)) or not keys:
+        return {"ok": False, "method": "hotkey", "error": "keys must be a non-empty list of key names"}
+    norm = [str(k).strip().lower() for k in keys if str(k).strip()]
+    if not norm:
+        return {"ok": False, "method": "hotkey", "error": "keys must contain at least one non-empty key"}
+    if frozenset(norm) in _BLOCKED_HOTKEYS:
+        return {
+            "ok": False,
+            "method": "hotkey",
+            "keys": norm,
+            "error": f"blocked dangerous OS hotkey: {'+'.join(norm)}",
+        }
+
+    target = hwnd
+    target_title = keyword or ""
+    if keyword and target is None:
+        target, err = resolve_window(keyword)
+        if err is not None or target is None:
+            return {
+                "ok": False,
+                "method": "hotkey",
+                "keys": norm,
+                "error": (err or {}).get("error", "未找到窗口"),
+                "candidates": (err or {}).get("candidates"),
+            }
+        target_title = _window_title(target) or keyword
+    elif target is not None:
+        target_title = _window_title(target) or target_title
+    elif u is not None:
+        fg_now = int(u.GetForegroundWindow() or 0)
+        target_title = _window_title(fg_now)
+
+    allowed, reason = _check_allowed_app(target_title)
+    if not allowed:
+        return {"ok": False, "method": "hotkey", "keys": norm, "error": reason}
+
+    if dry_run:
+        return {
+            "ok": True,
+            "method": "hotkey",
+            "keys": norm,
+            "window": target_title or None,
+            "dry_run": True,
+        }
+
+    fg = 0
+    if u is not None:
+        fg = int(u.GetForegroundWindow() or 0)
+        if target is not None:
+            if fg != int(target):
+                activated = _activate_window(target)
+                if not activated.get("ok"):
+                    return {
+                        "ok": False,
+                        "method": "hotkey",
+                        "keys": norm,
+                        "error": "目标窗口未取得前台焦点，拒绝发送快捷键",
+                        "foreground": fg,
+                        "activate": activated,
+                    }
+                fg = int(target)
+        elif not fg:
+            return {"ok": False, "method": "hotkey", "keys": norm, "error": "无前台窗口，拒绝发送快捷键"}
+
+    if pyautogui is None:
+        return {"ok": False, "method": "hotkey", "keys": norm, "error": "pyautogui 不可用"}
+
+    try:
+        if len(norm) == 1:
+            pyautogui.press(norm[0])
+        else:
+            pyautogui.hotkey(*norm)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "method": "hotkey", "keys": norm, "error": repr(exc)}
+
+    return {
+        "ok": True,
+        "method": "hotkey",
+        "keys": norm,
+        "foreground": fg,
+        "window": target_title or None,
+        "dry_run": False,
+    }
+
+
 def main() -> None:
     import json
 
@@ -875,6 +1008,12 @@ def main() -> None:
     p_keys.add_argument("--window", dest="window", default=None,
                         help="目标窗口关键字；指定后先校验前台归属再输入")
 
+    p_hotkey = sub.add_parser("hotkey", help="发送快捷键或功能键（如 ctrl l 或 enter）")
+    p_hotkey.add_argument("keys", nargs="+", help="按键序列（如 ctrl l、enter、esc）")
+    p_hotkey.add_argument("--window", dest="window", default=None,
+                          help="目标窗口关键字；指定后先激活并校验前台归属")
+    p_hotkey.add_argument("--dry-run", action="store_true")
+
     args = parser.parse_args()
     if args.command == "list":
         print(json.dumps([t for _, t in _windows()], ensure_ascii=False, indent=2))
@@ -896,6 +1035,9 @@ def main() -> None:
         print(json.dumps(paste_text(args.text), ensure_ascii=False))
     elif args.command == "keys":
         print(json.dumps(keys_text(args.text, keyword=args.window), ensure_ascii=False))
+    elif args.command == "hotkey":
+        print(json.dumps(hotkey(args.keys, keyword=args.window, dry_run=args.dry_run),
+                         ensure_ascii=False))
 
 
 if __name__ == "__main__":

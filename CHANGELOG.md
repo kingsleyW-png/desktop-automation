@@ -5,6 +5,36 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- **Windows UIA inspector & Set-of-Mark annotator (`uia_inspector.py`)**:
+  - `snapshot`: OS-level semantic element discovery via optional
+    `uiautomation` (Apache-2.0), with `--browser-dom` mode scoping into
+    Chrome/Edge `RootWebArea` / `DocumentControl` without injecting browser
+    scripts, and `--annotate` to render numbered Set-of-Mark bounding boxes
+    onto screenshots via Pillow.
+  - `click_element`: discover-then-act UIA click with a **Pre-Action
+    Perception Guard** (verifies foreground window, enabled state,
+    unambiguous target, and aborts with `drift_detected=true` if the live
+    element centre drifted beyond `max_drift_px` from `expected_rect`).
+- **Safe keyboard shortcuts (`keyboard_input.py hotkey`)**: sends combos
+  or special keys (`ctrl+l`, `enter`, `esc`), blocks dangerous OS combos
+  (`ctrl+alt+delete`, `win+l`), verifies foreground ownership when
+  `--window` is specified, and supports `--dry-run`.
+- **Enforced `allowed_apps` allowlist & JSONL audit log (`config.py`)**:
+  - `check_allowed_app()` enforces `allowed_apps` across `uia_inspector`,
+    `keyboard_input`, and `ui_activate` when configured.
+  - `record_audit_event()` writes redacted JSONL audit logs when
+    `audit.enabled` is true (automatically wired into MCP `tools/call`).
+- **Expanded MCP server (`mcp_server.py` / `tools.json`)**: expanded from
+  17 to **24 MCP tools**, adding `ui_snapshot`, `ui_click_element`,
+  `ui_activate`, `ui_wait`, `keyboard_hotkey`, `mouse_doubleclick`, and
+  `mouse_rightclick`.
+- **`ui_detect.py activate`** CLI subcommand and optional dependency groups
+  (`uia`, `fast-vision`) in `pyproject.toml`.
+
 ## [0.2.1] - 2026-12-03
 
 ### Fixed

@@ -311,7 +311,12 @@ class TestSiblingArtifacts(unittest.TestCase):
             t["name"] for t in manifest["tools"] if t.get("mcp_exposed")
         ]
         self.assertEqual([t["name"] for t in tools], expected)
-        self.assertIn("ui_check", expected)
+        self.assertEqual(len(expected), 24)
+        for required_tool in (
+            "ui_check", "ui_snapshot", "ui_click_element", "ui_activate",
+            "ui_wait", "keyboard_hotkey", "mouse_doubleclick", "mouse_rightclick",
+        ):
+            self.assertIn(required_tool, expected)
         # Every exposed tool must have a registered handler.
         for name in expected:
             self.assertIn(name, ms._HANDLERS)
@@ -382,6 +387,224 @@ class TestSiblingArtifacts(unittest.TestCase):
             "params": {"name": "no_such_tool", "arguments": {}},
         })
         self.assertEqual(resp["error"]["code"], -32602)
+
+    def test_mcp_server_keyboard_hotkey_dry_run_and_blocked(self):
+        import mcp_server as ms
+
+        resp_ok = ms._handle_request({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": {
+                "name": "keyboard_hotkey",
+                "arguments": {"keys": ["ctrl", "l"], "dry_run": True},
+            },
+        })
+        self.assertFalse(resp_ok["result"]["isError"])
+        payload_ok = json.loads(resp_ok["result"]["content"][0]["text"])
+        self.assertTrue(payload_ok["ok"])
+        self.assertEqual(payload_ok["keys"], ["ctrl", "l"])
+
+        resp_blk = ms._handle_request({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {
+                "name": "keyboard_hotkey",
+                "arguments": {"keys": ["ctrl", "alt", "delete"]},
+            },
+        })
+        self.assertTrue(resp_blk["result"]["isError"])
+        payload_blk = json.loads(resp_blk["result"]["content"][0]["text"])
+        self.assertFalse(payload_blk["ok"])
+        self.assertIn("blocked", payload_blk["error"])
+
+
+# ======================================================================
+# v0.3.0: allowed_apps allowlist & JSONL audit log
+# ======================================================================
+class TestAllowedAppsAndAudit(unittest.TestCase):
+    def test_allowed_apps_empty_allows_everything(self):
+        ok, reason = cfg.check_allowed_app("Anything", config={"allowed_apps": []})
+        self.assertTrue(ok)
+        self.assertIsNone(reason)
+
+    def test_allowed_apps_enforced_case_insensitive(self):
+        policy = {"allowed_apps": ["Chrome", "Notepad"]}
+        ok, _ = cfg.check_allowed_app("Google Chrome - Example", config=policy)
+        self.assertTrue(ok)
+        ok2, reason = cfg.check_allowed_app("Bank Vault", config=policy)
+        self.assertFalse(ok2)
+        self.assertIn("allowed_apps", reason)
+
+    def test_audit_log_writes_and_redacts_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "audit.jsonl"
+            audit_cfg = {"audit": {"enabled": True, "path": str(log_path)}}
+            wrote = cfg.record_audit_event(
+                "keyboard_write",
+                {"keyword": "Notepad", "text": "super secret"},
+                {"ok": True},
+                config=audit_cfg,
+            )
+            self.assertTrue(wrote)
+            lines = log_path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 1)
+            rec = json.loads(lines[0])
+            self.assertEqual(rec["action"], "keyboard_write")
+            self.assertTrue(rec["ok"])
+            self.assertNotIn("super secret", rec["params"]["text"])
+            self.assertIn("redacted", rec["params"]["text"])
+
+    def test_audit_log_disabled_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "audit.jsonl"
+            wrote = cfg.record_audit_event(
+                "sysinfo", {}, {"ok": True},
+                config={"audit": {"enabled": False, "path": str(log_path)}},
+            )
+            self.assertFalse(wrote)
+            self.assertFalse(log_path.exists())
+
+
+# ======================================================================
+# v0.3.0: keyboard_input.hotkey
+# ======================================================================
+class TestKeyboardHotkey(unittest.TestCase):
+    def test_blocked_combos_rejected(self):
+        import keyboard_input as ki
+
+        for combo in (["ctrl", "alt", "delete"], ["win", "l"]):
+            out = ki.hotkey(combo)
+            self.assertFalse(out["ok"])
+            self.assertIn("blocked", out["error"])
+
+    def test_single_key_and_combo_dispatch(self):
+        import keyboard_input as ki
+
+        fake_pg = mock.MagicMock(name="fake_pyautogui")
+        fake_u = mock.MagicMock(name="fake_user32")
+        fake_u.GetForegroundWindow.return_value = 99
+        fake_u.GetWindowTextLengthW.return_value = 0
+        with mock.patch.object(ki, "pyautogui", fake_pg), \
+                mock.patch.object(ki, "u", fake_u), \
+                mock.patch.object(ki, "_check_allowed_app", return_value=(True, None)):
+            out1 = ki.hotkey(["enter"])
+            out2 = ki.hotkey(["ctrl", "l"])
+        self.assertTrue(out1["ok"])
+        self.assertTrue(out2["ok"])
+        fake_pg.press.assert_called_once_with("enter")
+        fake_pg.hotkey.assert_called_once_with("ctrl", "l")
+
+
+# ======================================================================
+# v0.3.0: uia_inspector (UIA tree walk, browser DOM, SoM, perception guard)
+# ======================================================================
+class _FakeRect:
+    def __init__(self, left, top, right, bottom):
+        self.left, self.top, self.right, self.bottom = left, top, right, bottom
+
+
+class _FakeUiaCtrl:
+    def __init__(self, ctype, name="", aid="", cls="", rect=(0, 0, 100, 40),
+                 enabled=True, focused=False, offscreen=False, children=None):
+        self.ControlTypeName = ctype
+        self.Name = name
+        self.AutomationId = aid
+        self.ClassName = cls
+        self.BoundingRectangle = _FakeRect(*rect) if rect else None
+        self.IsEnabled = enabled
+        self.HasKeyboardFocus = focused
+        self.IsOffscreen = offscreen
+        self._children = list(children or [])
+
+    def GetChildren(self):
+        return self._children
+
+
+class TestUiaInspector(unittest.TestCase):
+    def test_browser_dom_root_and_element_collection(self):
+        import uia_inspector as uia
+
+        btn_search = _FakeUiaCtrl("ButtonControl", "Search", rect=(100, 120, 180, 150))
+        edit_box = _FakeUiaCtrl("EditControl", "Query", rect=(10, 120, 95, 150))
+        hidden = _FakeUiaCtrl("ButtonControl", "Hidden", rect=(10, 10, 50, 30), offscreen=True)
+        dom = _FakeUiaCtrl(
+            "DocumentControl", "Example Page", aid="RootWebArea",
+            rect=(0, 80, 1000, 800), children=[edit_box, btn_search, hidden],
+        )
+        chrome_tab = _FakeUiaCtrl("TabItemControl", "Tab 1", rect=(10, 10, 120, 40))
+        root = _FakeUiaCtrl(
+            "WindowControl", "Chrome", rect=(0, 0, 1000, 800),
+            children=[chrome_tab, dom],
+        )
+
+        found_dom = uia._find_browser_dom_root(root)
+        self.assertIs(found_dom, dom)
+        elements, truncated = uia._collect_uia_elements(
+            found_dom, [0, 0, 1000, 800], max_depth=8, max_elements=50
+        )
+        self.assertFalse(truncated)
+        self.assertEqual([e["name"] for e in elements], ["Query", "Search"])
+        self.assertEqual(elements[0]["id"], 1)
+        self.assertEqual(elements[1]["center"], [140, 135])
+
+    def test_annotate_elements_writes_som_image(self):
+        if importlib.util.find_spec("PIL") is None:
+            self.skipTest("Pillow is not installed")
+        import uia_inspector as uia
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "som.png"
+            img = Image.new("RGB", (300, 200), "white")
+            saved = uia.annotate_elements(
+                img,
+                [{"id": 1, "control_type": "ButtonControl", "rect": [20, 30, 120, 70]}],
+                out_path,
+            )
+            self.assertTrue(Path(saved).exists())
+            with self.assertRaises(ValueError):
+                uia.annotate_elements(img, [], Path(tmp) / "bad.gif")
+
+    def test_click_element_perception_guard_aborts_on_drift_and_disabled(self):
+        import uia_inspector as uia
+
+        live_snap = {
+            "ok": True,
+            "window": {"hwnd": 42, "title": "Chrome"},
+            "elements": [
+                {
+                    "id": 1, "name": "Submit", "control_type": "ButtonControl",
+                    "rect": [500, 500, 600, 540], "center": [550, 520],
+                    "enabled": True, "focused": False,
+                },
+                {
+                    "id": 2, "name": "DisabledBtn", "control_type": "ButtonControl",
+                    "rect": [100, 100, 200, 140], "center": [150, 120],
+                    "enabled": False, "focused": False,
+                },
+            ],
+        }
+        with mock.patch.object(uia, "_resolve_target_window",
+                               return_value=(42, {"hwnd": 42, "title": "Chrome"}, None)), \
+                mock.patch.object(uia, "check_allowed_app", return_value=(True, None)), \
+                mock.patch.object(uia, "snapshot", return_value=live_snap), \
+                mock.patch("dpi_utils.virtual_screen", return_value=(0, 0, 1920, 1080)):
+            # 1. Drift > 20px -> aborted before clicking
+            out_drift = uia.click_element(
+                "Chrome", element_id=1, expected_rect=[100, 100, 200, 140],
+                max_drift_px=20, dry_run=True,
+            )
+            self.assertFalse(out_drift["ok"])
+            self.assertTrue(out_drift["drift_detected"])
+            # 2. Disabled element -> refused
+            out_dis = uia.click_element("Chrome", element_id=2, dry_run=True)
+            self.assertFalse(out_dis["ok"])
+            self.assertIn("disabled", out_dis["error"])
+            # 3. Matching rect within tolerance -> dry_run succeeds
+            out_ok = uia.click_element(
+                "Chrome", name="Submit", expected_rect=[502, 500, 602, 540],
+                max_drift_px=20, dry_run=True,
+            )
+            self.assertTrue(out_ok["ok"])
+            self.assertEqual(out_ok["element"]["id"], 1)
 
 
 # Windows-only: skip cleanly on Linux

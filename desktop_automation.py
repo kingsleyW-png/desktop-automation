@@ -76,6 +76,7 @@ EXPECTED_SCRIPTS = [
     "mouse_controller.py",
     "keyboard_input.py",
     "ui_detect.py",
+    "uia_inspector.py",
     "dpi_utils.py",
     "detached_launcher.py",
     "config.py",

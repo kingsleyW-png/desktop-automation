@@ -860,6 +860,10 @@ def main() -> None:
     p_win = sub.add_parser("window", help="枚举窗口及可见性/矩形")
     p_win.add_argument("keyword", nargs="?")
 
+    p_act = sub.add_parser("activate", help="恢复并置前目标窗口，同时校验前台归属")
+    p_act.add_argument("keyword", help="目标窗口标题关键字")
+    p_act.add_argument("--timeout", type=float, default=ACTIVATE_TIMEOUT_S)
+
     p_hl = sub.add_parser("highlight", help="检测列表高亮行")
     p_hl.add_argument("image")
     p_hl.add_argument("box")
@@ -896,6 +900,13 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "window":
         out = windows(args.keyword)
+    elif args.command == "activate":
+        import keyboard_input as ki
+        hwnd, err = ki.resolve_window(args.keyword)
+        if err is not None or hwnd is None:
+            out = {"ok": False, **(err or {"error": f"window not found: {args.keyword}"})}
+        else:
+            out = activate(hwnd, timeout=args.timeout)
     elif args.command == "highlight":
         color, _mode = _resolve_color(args.color, args.color_flag, "emoji")
         out = highlight_row(_load_image(args.image), args.box,

@@ -1,7 +1,7 @@
 {
   "conventions": {
     "coordinates": "Mouse coordinates are absolute virtual-screen pixels; negative coordinates are legal on secondary monitors to the left/above the primary. (0, 0) is the pyautogui failsafe corner and is always rejected as a target.",
-    "mcp_exposed": "Entries with 'mcp_exposed': true are the 17 tools served by mcp_server.py over MCP tools/list and tools/call. The remaining entries are CLI- or library-only.",
+    "mcp_exposed": "Entries with 'mcp_exposed': true are the 24 tools served by mcp_server.py over MCP tools/list and tools/call. The remaining entries are CLI- or library-only.",
     "return_shapes": "Not every command returns {ok, ...}. Each entry documents its ACTUAL return shape in 'returns'. Commands that return {ok, ...} say so; commands that return a bare report, a list, a plain string or a {found/valid/passed/changed} result say so explicitly instead of pretending to return {ok, ...}."
   },
   "description": "Manifest of every public command in the desktop-automation toolset: mouse control, keyboard input, UI detection, desktop utilities and the detached process launcher. Parameter names, types and defaults are taken from the argparse definitions in the source modules; nothing here is invented.",
@@ -144,7 +144,7 @@
         }
       },
       "function": "doubleclick",
-      "mcp_exposed": false,
+      "mcp_exposed": true,
       "module": "mouse_controller",
       "name": "mouse_doubleclick",
       "parameters": [
@@ -207,7 +207,7 @@
         }
       },
       "function": "rightclick",
-      "mcp_exposed": false,
+      "mcp_exposed": true,
       "module": "mouse_controller",
       "name": "mouse_rightclick",
       "parameters": [
@@ -723,6 +723,53 @@
       }
     },
     {
+      "name": "keyboard_hotkey",
+      "module": "keyboard_input",
+      "function": "hotkey",
+      "cli": "python keyboard_input.py hotkey <key...> [--window KEYWORD] [--dry-run]",
+      "mcp_exposed": true,
+      "description": "Send a keyboard shortcut or special key (e.g. [\"ctrl\", \"l\"], [\"enter\"], [\"esc\"]). Blocks dangerous OS combos (Ctrl+Alt+Del, Win+L), enforces allowed_apps, and verifies foreground ownership when --window is given.",
+      "parameters": [
+        {
+          "name": "keys",
+          "type": "string[]",
+          "required": true,
+          "description": "Key sequence to press (e.g. [\"ctrl\", \"l\"] or [\"enter\"])."
+        },
+        {
+          "name": "window",
+          "type": "string",
+          "required": false,
+          "default": null,
+          "description": "Optional target window keyword; activates and verifies foreground first."
+        },
+        {
+          "name": "dry_run",
+          "type": "boolean",
+          "required": false,
+          "default": false,
+          "description": "Preview only without pressing keys."
+        }
+      ],
+      "returns": {
+        "note": "Returns {ok, ...}.",
+        "shape": "{\"ok\": bool, \"method\": \"hotkey\", \"keys\": [string, ...], \"window\": string|null, \"dry_run\": bool, \"error\": string (on failure)}"
+      },
+      "example": {
+        "cli": "python keyboard_input.py hotkey ctrl l --window Chrome --dry-run",
+        "result": {
+          "dry_run": true,
+          "keys": [
+            "ctrl",
+            "l"
+          ],
+          "method": "hotkey",
+          "ok": true,
+          "window": "Chrome"
+        }
+      }
+    },
+    {
       "cli": "python ui_detect.py window [keyword]",
       "description": "Enumerate top-level windows with visibility and rectangles (read-only). A window title existing does not mean the window is visible (it may be minimized to the tray).",
       "example": {
@@ -764,6 +811,47 @@
       "returns": {
         "note": "Does NOT return {ok, ...}. Returns a bare JSON array; an empty array means no match. On non-Windows platforms returns an empty array. 'rect' is the window rectangle; 'client_rect' is the content-area rectangle in screen coordinates (null when unavailable).",
         "shape": "[{\"hwnd\": int, \"title\": string, \"class\": string, \"visible\": bool, \"rect\": [left, top, right, bottom], \"client_rect\": [x0, y0, x1, y1]|null}, ...]"
+      }
+    },
+    {
+      "name": "ui_activate",
+      "module": "ui_detect",
+      "function": "activate",
+      "cli": "python ui_detect.py activate <keyword> [--timeout SECONDS]",
+      "mcp_exposed": true,
+      "description": "Restore and bring a target window to the foreground, polling until GetForegroundWindow matches. Enforces allowed_apps when configured.",
+      "parameters": [
+        {
+          "name": "keyword",
+          "type": "string",
+          "required": true,
+          "description": "Window title keyword (resolved unambiguously)."
+        },
+        {
+          "name": "timeout",
+          "type": "number",
+          "required": false,
+          "default": 2.0,
+          "description": "Maximum seconds to wait for foreground ownership."
+        }
+      ],
+      "returns": {
+        "note": "Returns {ok, ...}. active=false / ok=false means foreground ownership was not acquired.",
+        "shape": "{\"ok\": bool, \"hwnd\": int, \"foreground\": int, \"active\": bool, \"rect\": [x0, y0, x1, y1], \"client_rect\": [x0, y0, x1, y1]|null}"
+      },
+      "example": {
+        "cli": "python ui_detect.py activate Notepad",
+        "result": {
+          "active": true,
+          "hwnd": 123456,
+          "ok": true,
+          "rect": [
+            0,
+            0,
+            800,
+            600
+          ]
+        }
       }
     },
     {
@@ -965,7 +1053,7 @@
         }
       },
       "function": "wait_for_change",
-      "mcp_exposed": false,
+      "mcp_exposed": true,
       "module": "ui_detect",
       "name": "ui_wait",
       "parameters": [
@@ -1000,6 +1088,151 @@
       "returns": {
         "note": "Does NOT return {ok, ...}. Check 'changed'. A timeout does not prove the click failed (rendering may lag). Requires pyautogui; returns {\"changed\": false, \"changed_pixels\": 0, \"error\": ...} when pyautogui is unavailable.",
         "shape": "{\"changed\": bool, \"changed_pixels\": int, \"min_changed_pixels\": int, \"waited_s\": number, \"warning\": string (only on timeout)}"
+      }
+    },
+    {
+      "name": "ui_snapshot",
+      "module": "uia_inspector",
+      "function": "snapshot",
+      "cli": "python uia_inspector.py snapshot [--window KEYWORD] [--browser-dom] [--max-depth 12] [--max-elements 150] [--annotate out.png]",
+      "mcp_exposed": true,
+      "description": "Capture a Windows UI Automation (UIA) semantic snapshot of visible interactive elements (buttons, inputs, links, tabs, list items). Set browser_dom=true to scope into Chrome/Edge RootWebArea web content without injecting browser scripts. Optionally saves a Set-of-Mark numbered screenshot via annotate.",
+      "parameters": [
+        {
+          "name": "window",
+          "type": "string",
+          "required": false,
+          "default": null,
+          "description": "Target window title keyword (default: current foreground window)."
+        },
+        {
+          "name": "browser_dom",
+          "type": "boolean",
+          "required": false,
+          "default": false,
+          "description": "Scope walk into browser RootWebArea / DocumentControl web content."
+        },
+        {
+          "name": "max_depth",
+          "type": "integer",
+          "required": false,
+          "default": 12,
+          "description": "Maximum UIA tree depth."
+        },
+        {
+          "name": "max_elements",
+          "type": "integer",
+          "required": false,
+          "default": 150,
+          "description": "Maximum number of interactive elements to collect."
+        },
+        {
+          "name": "annotate",
+          "type": "string",
+          "required": false,
+          "default": null,
+          "description": "Optional output path (.png/.jpg/.bmp) to save a numbered Set-of-Mark screenshot."
+        }
+      ],
+      "returns": {
+        "note": "Returns {ok, ...}. Requires optional uiautomation package on Windows.",
+        "shape": "{\"ok\": bool, \"window\": object, \"browser_dom\": bool, \"count\": int, \"truncated\": bool, \"elements\": [{\"id\", \"name\", \"control_type\", \"automation_id\", \"rect\", \"center\", \"enabled\", \"focused\"}], \"annotated_image\": string|null}"
+      },
+      "example": {
+        "cli": "python uia_inspector.py snapshot --window Chrome --browser-dom --annotate shot_som.png",
+        "result": {
+          "annotated_image": "shot_som.png",
+          "browser_dom": true,
+          "count": 12,
+          "elements": [],
+          "ok": true,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "ui_click_element",
+      "module": "uia_inspector",
+      "function": "click_element",
+      "cli": "python uia_inspector.py click [--window KEYWORD] (--id N | --name TEXT) [--control-type TYPE] [--exact] [--browser-dom] [--expected-rect x0,y0,x1,y1] [--max-drift 20] [--dry-run]",
+      "mcp_exposed": true,
+      "description": "Discover-then-act UIA click with a Pre-Action Perception Guard: activates the target window, takes a fresh UIA snapshot, refuses ambiguous or disabled elements, aborts if the element centre drifted beyond max_drift_px from expected_rect, then clicks and verifies mouse landing.",
+      "parameters": [
+        {
+          "name": "window",
+          "type": "string",
+          "required": false,
+          "default": null,
+          "description": "Target window title keyword (default: current foreground window)."
+        },
+        {
+          "name": "element_id",
+          "type": "integer",
+          "required": false,
+          "default": null,
+          "description": "1-based element ID from ui_snapshot."
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": false,
+          "default": null,
+          "description": "Element name to match (substring unless exact=true)."
+        },
+        {
+          "name": "control_type",
+          "type": "string",
+          "required": false,
+          "default": null,
+          "description": "Optional UIA control type filter (e.g. ButtonControl, EditControl)."
+        },
+        {
+          "name": "exact",
+          "type": "boolean",
+          "required": false,
+          "default": false,
+          "description": "Require exact case-insensitive name match."
+        },
+        {
+          "name": "browser_dom",
+          "type": "boolean",
+          "required": false,
+          "default": false,
+          "description": "Search inside browser RootWebArea."
+        },
+        {
+          "name": "expected_rect",
+          "type": "string",
+          "required": false,
+          "default": null,
+          "description": "Expected \"x0,y0,x1,y1\" from an earlier snapshot for drift protection."
+        },
+        {
+          "name": "max_drift_px",
+          "type": "number",
+          "required": false,
+          "default": 20,
+          "description": "Maximum allowed centre drift in pixels before aborting."
+        },
+        {
+          "name": "dry_run",
+          "type": "boolean",
+          "required": false,
+          "default": false,
+          "description": "Preview only without activating or clicking."
+        }
+      ],
+      "returns": {
+        "note": "Returns {ok, ...}. Aborts with drift_detected=true when the live element moved beyond max_drift_px.",
+        "shape": "{\"ok\": bool, \"action\": \"ui_click_element\", \"dry_run\": bool, \"element\": object, \"drift_px\": number|null, \"click\": object}"
+      },
+      "example": {
+        "cli": "python uia_inspector.py click --window Chrome --name \"Search\" --control-type EditControl --dry-run",
+        "result": {
+          "action": "ui_click_element",
+          "dry_run": true,
+          "ok": true
+        }
       }
     },
     {
@@ -1230,7 +1463,8 @@
             "keyboard_input.py": true,
             "mouse_controller.py": true,
             "ui_detect.py": true,
-            "mcp_server.py": true
+            "mcp_server.py": true,
+            "uia_inspector.py": true
           }
         }
       },
@@ -1408,5 +1642,5 @@
       }
     }
   ],
-  "version": "0.2.1"
+  "version": "0.3.0"
 }

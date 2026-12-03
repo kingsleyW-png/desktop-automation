@@ -11,18 +11,23 @@ Pure standard library, importable on Linux, macOS and Windows.
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 
 __all__ = [
+    "DEFAULT_AUDIT_PATH",
     "DEFAULT_CONFIG",
     "DEFAULT_CONFIG_PATH",
+    "check_allowed_app",
     "clear_config_cache",
     "get_config",
     "load_config",
+    "record_audit_event",
 ]
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
+DEFAULT_AUDIT_PATH = Path.home() / ".desktop-automation" / "audit.jsonl"
 
 
 def _default_protected_dirs() -> list[str]:
@@ -62,6 +67,8 @@ def _defaults() -> dict:
         # Allowlist of applications this tooling is intended to drive.
         # Empty means no allowlist is enforced.
         "allowed_apps": [],
+        # Optional JSONL audit log for desktop actions (disabled by default).
+        "audit": {"enabled": False, "path": None},
         # DPI defaults (Windows only; ignored elsewhere).
         "dpi": {"default_scale": 1.0, "aware": True},
         # No problem loading a config file.
@@ -122,6 +129,15 @@ def _validate(config: dict) -> str | None:
         ):
             config["trash"] = defaults["trash"]
             problems.append("'trash.batch_limit' must be an integer; using default")
+    if "audit" in config:
+        audit = config["audit"]
+        if (
+            not isinstance(audit, dict)
+            or not isinstance(audit.get("enabled", False), bool)
+            or (audit.get("path") is not None and not isinstance(audit.get("path"), str))
+        ):
+            config["audit"] = defaults["audit"]
+            problems.append("'audit' must be {enabled: bool, path: string|null}; using default")
     if "dpi" in config and not isinstance(config["dpi"], dict):
         config["dpi"] = defaults["dpi"]
         problems.append("'dpi' must be an object; using default")
@@ -178,3 +194,73 @@ def clear_config_cache() -> None:
     """Drop the cached config so the next get_config() reloads it."""
     global _CACHED_CONFIG
     _CACHED_CONFIG = None
+
+
+def check_allowed_app(
+    window_title: str | None,
+    config: dict | None = None,
+) -> tuple[bool, str | None]:
+    """Enforce ``allowed_apps`` allowlist when configured and non-empty.
+
+    Returns ``(True, None)`` when no allowlist is configured or *window_title*
+    matches at least one allowlisted substring (case-insensitive). Otherwise
+    returns ``(False, reason)``.
+    """
+    cfg = config if isinstance(config, dict) else get_config()
+    allowed = cfg.get("allowed_apps") or []
+    if not isinstance(allowed, list) or not allowed:
+        return True, None
+    title = (window_title or "").strip()
+    title_low = title.lower()
+    for entry in allowed:
+        token = str(entry).strip().lower()
+        if token and token in title_low:
+            return True, None
+    return (
+        False,
+        f"window {title!r} is not in configured allowed_apps {allowed}",
+    )
+
+
+def _sanitise_audit_params(params: dict) -> dict:
+    """Redact long text payloads before writing an audit record."""
+    clean: dict = {}
+    for k, v in (params or {}).items():
+        if k in ("text", "password", "token") and isinstance(v, str):
+            clean[k] = f"<redacted len={len(v)}>"
+        else:
+            clean[k] = v
+    return clean
+
+
+def record_audit_event(
+    action: str,
+    params: dict | None = None,
+    result: dict | None = None,
+    config: dict | None = None,
+) -> bool:
+    """Append one JSONL audit event when ``audit.enabled`` is True.
+
+    Never raises: I/O errors return False so auditing cannot break
+    desktop operations.
+    """
+    cfg = config if isinstance(config, dict) else get_config()
+    audit_cfg = cfg.get("audit") or {}
+    if not isinstance(audit_cfg, dict) or not audit_cfg.get("enabled"):
+        return False
+    raw_path = audit_cfg.get("path")
+    target = Path(raw_path).expanduser() if raw_path else DEFAULT_AUDIT_PATH
+    entry = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "action": str(action),
+        "params": _sanitise_audit_params(params or {}),
+        "ok": bool((result or {}).get("ok", False)),
+        "error": (result or {}).get("error"),
+    }
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return True
+    except OSError:
+        return False

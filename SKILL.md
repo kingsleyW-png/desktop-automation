@@ -14,10 +14,14 @@ information, safe deletion to the Recycle Bin, and launching GUI programs
 that must stay alive across commands.
 
 The scripts live flat in the repository root: `desktop_automation.py`
-(unified entry point and basic tools), `mouse_controller.py` (mouse),
-`keyboard_input.py` (keyboard input), `ui_detect.py` (UI state detection),
-`detached_launcher.py` (independent process launch and checks), and
-`dpi_utils.py` (shared DPI / multi-monitor helpers).
+(unified entry point, `doctor`, and basic tools), `uia_inspector.py`
+(Windows UIA semantic snapshot, browser DOM scoping, Set-of-Mark
+annotation, and drift-guarded clicks), `mouse_controller.py` (mouse),
+`keyboard_input.py` (keyboard input & safe hotkeys), `ui_detect.py`
+(programmatic pixel & window detection), `detached_launcher.py`
+(independent process launch and checks), `dpi_utils.py` (DPI /
+multi-monitor helpers), `config.py` (allowlist & audit log), and
+`mcp_server.py` (24-tool stdio MCP server).
 
 ## Setup
 
@@ -35,9 +39,12 @@ Run every command with `.venv/Scripts/python`.
 ## Core rules (P0 — must follow)
 
 1. **Click coordinates must come from programmatic data only.** Never use
-   coordinates estimated from looking at a screenshot. Use window
-   rectangles and color-region segments / grid centers from `ui_detect.py`
-   (see [references/ui-detection.md](references/ui-detection.md)).
+   coordinates estimated from looking at a screenshot. Prefer Windows UIA
+   snapshots (`uia_inspector.py snapshot` / `ui_snapshot`, with
+   `--browser-dom` for web pages and `--annotate` for numbered Set-of-Mark
+   verification) and drift-guarded clicks (`uia_inspector.py click`), or
+   window rectangles / color-region segments from `ui_detect.py` (see
+   [references/ui-detection.md](references/ui-detection.md)).
 2. **Verify before sending.** Before any submit/send action, verify the
    preconditions: the correct conversation or window title, and that the
    input field actually contains the expected content. If verification
@@ -99,6 +106,7 @@ the front via the Windows API so the click cannot land on another window.
 .venv/Scripts/python keyboard_input.py read <window keyword>            # read control text (read-only)
 .venv/Scripts/python keyboard_input.py paste <text>
 .venv/Scripts/python keyboard_input.py keys <text> [--window <keyword>]
+.venv/Scripts/python keyboard_input.py hotkey ctrl l --window Chrome [--dry-run]
 ```
 
 Full rules — API-first ordering, self-drawn window fallback, Chromium
@@ -109,13 +117,16 @@ with `WM_SETTEXT` and **replaces** the control's whole text (use
 `api-append` to append); verify the result with `read` (`WM_GETTEXT`),
 which is more reliable than a screenshot.
 
-## UI detection
+## UI detection & UIA grounding
 
 ```bash
+.venv/Scripts/python uia_inspector.py snapshot --window Chrome --browser-dom --annotate shot_som.png
+.venv/Scripts/python uia_inspector.py click --window Chrome --id 12 [--expected-rect x0,y0,x1,y1] [--dry-run]
 .venv/Scripts/python ui_detect.py window <keyword>
+.venv/Scripts/python ui_detect.py activate <keyword>
 .venv/Scripts/python ui_detect.py highlight shot.png 630,34,870,680
 .venv/Scripts/python ui_detect.py grid shot.png 660,110,1130,430 --color yellow
-.venv/Scripts/python ui_detect.py check shot.png 878,524,1438,634 --color yellow --threshold 15
+.venv/Scripts/python ui_detect.py check shot.png 878,524,1438,634
 .venv/Scripts/python ui_detect.py wait 558,34,1454,682 --timeout 6
 ```
 

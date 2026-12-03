@@ -74,6 +74,7 @@ $ScriptFiles = @(
     "mouse_controller.py",
     "keyboard_input.py",
     "ui_detect.py",
+    "uia_inspector.py",
     "detached_launcher.py",
     "dpi_utils.py",
     "config.py",
