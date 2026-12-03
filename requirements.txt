@@ -1,6 +1,7 @@
-# 注意：以下版本均未锁定（unpinned，最低版本约束而已）。
-# 请 Jing 在 Windows 上实测通过后，用 pip freeze 锁定具体版本，
-# 再把锁定后的版本写回本文件。不要凭空编造 pinned 版本号。
+# Note: versions below are unpinned (lower bounds only).
+# After verifying on Windows, freeze the exact working versions with
+# `pip freeze` and write them back into this file. Do not invent pinned
+# version numbers without testing them.
 pyautogui>=0.9.54
 pyperclip>=1.9.0
 Pillow>=11.0.0

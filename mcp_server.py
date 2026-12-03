@@ -1,0 +1,538 @@
+"""MCP stdio server for desktop-automation (pure Python standard library).
+
+Speaks the MCP JSON-RPC 2.0 surface over stdio (one JSON message per line):
+initialize, ping, tools/list and tools/call. No third-party dependency is
+needed, and no Windows-only module is imported at start-up: the underlying
+mouse / keyboard / UI / desktop / launcher modules are imported lazily
+inside the tool handlers, so tools/list works on Linux without pyautogui,
+ctypes user32 or any other Windows dependency.
+
+Tool handlers always return a dict with an "ok" boolean (or a structured
+error dict); they never let a traceback escape. Tool results are delivered
+as a single text content block holding the JSON-encoded result, with
+"isError" set when "ok" is false. Nothing is ever written to stdout except
+JSON-RPC responses.
+
+Usage (Claude Desktop / Cursor MCP config, see mcp.example.json):
+    python mcp_server.py
+
+Smoke test (no Windows needed):
+    printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}' \
+      '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+      '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sysinfo","arguments":{}}}' \
+      | python mcp_server.py
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import sys
+
+SERVER_NAME = "desktop-automation"
+SERVER_VERSION = "0.2.0"
+DEFAULT_PROTOCOL_VERSION = "2024-11-05"
+
+_TOOLS_CACHE: list[dict] | None = None
+
+
+def _repo_root() -> str:
+    """Directory containing this file (== the repository root)."""
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _ensure_repo_on_path() -> None:
+    """Make the sibling modules importable regardless of the cwd."""
+    root = _repo_root()
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+
+def _type_to_json_schema(param_type: str) -> dict:
+    """Map a tools.json parameter type to a JSON Schema fragment."""
+    if param_type == "integer":
+        return {"type": "integer"}
+    if param_type == "number":
+        return {"type": "number"}
+    if param_type == "boolean":
+        return {"type": "boolean"}
+    if param_type == "string[]":
+        return {"type": "array", "items": {"type": "string"}}
+    if param_type == "integer[]":
+        return {"type": "array", "items": {"type": "integer"}}
+    if param_type == "array":
+        return {"type": "array"}
+    if param_type == "object":
+        return {"type": "object"}
+    return {"type": "string"}
+
+
+def _tool_to_mcp_schema(entry: dict) -> dict:
+    """Convert one tools.json entry to an MCP tool definition."""
+    properties: dict = {}
+    required: list[str] = []
+    for param in entry.get("parameters", []):
+        schema = _type_to_json_schema(param.get("type", "string"))
+        if param.get("description"):
+            schema["description"] = param["description"]
+        if "default" in param and param["default"] is not None:
+            schema["default"] = param["default"]
+        properties[param["name"]] = schema
+        if param.get("required"):
+            required.append(param["name"])
+    return {
+        "name": entry["name"],
+        "description": entry.get("description", ""),
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        },
+    }
+
+
+def _fallback_tools() -> list[dict]:
+    """Minimal built-in tool list, used only when tools.json is missing.
+
+    Kept deliberately small: name, description and the required arguments
+    of each of the 16 tools this server can dispatch.
+    """
+    def tool(name: str, description: str,
+             props: dict | None = None, required: list | None = None) -> dict:
+        return {
+            "name": name,
+            "description": description,
+            "inputSchema": {
+                "type": "object",
+                "properties": props or {},
+                "required": required or [],
+            },
+        }
+
+    integer = {"type": "integer"}
+    string = {"type": "string"}
+    boolean = {"type": "boolean", "default": False}
+    number = {"type": "number"}
+    return [
+        tool("mouse_move", "Move the mouse to absolute virtual-screen coordinates.",
+             {"x": integer, "y": integer, "dry_run": boolean}, ["x", "y"]),
+        tool("mouse_click", "Left-click, optionally at given coordinates.",
+             {"x": integer, "y": integer, "dry_run": boolean}),
+        tool("mouse_drag", "Drag from (x1, y1) to (x2, y2).",
+             {"x1": integer, "y1": integer, "x2": integer, "y2": integer,
+              "dry_run": boolean}, ["x1", "y1", "x2", "y2"]),
+        tool("mouse_scroll", "Scroll the wheel; positive clicks scroll up.",
+             {"clicks": integer, "x": integer, "y": integer, "dry_run": boolean},
+             ["clicks"]),
+        tool("mouse_position", "Read the current mouse coordinates."),
+        tool("keyboard_api_write", "Write text directly into a window's Edit control (WM_SETTEXT).",
+             {"keyword": string, "text": string,
+              "append": boolean}, ["keyword", "text"]),
+        tool("keyboard_write", "Write text with automatic clipboard fallback.",
+             {"keyword": string, "text": string,
+              "focus": {"type": "array", "items": {"type": "integer"}},
+              "append": boolean}, ["keyword", "text"]),
+        tool("keyboard_read", "Read the text of a window's Edit control.",
+             {"keyword": string}, ["keyword"]),
+        tool("ui_window", "Enumerate top-level windows with visibility and rectangles.",
+             {"keyword": string}),
+        tool("ui_highlight", "Detect the highlighted row of a list in a screenshot.",
+             {"image": string, "box": string, "color": string,
+              "threshold": integer}, ["image", "box"]),
+        tool("desktop_scan", "Read-only scan of a directory (top-level files only).",
+             {"target": string,
+              "ext": {"type": "array", "items": {"type": "string"}},
+              "limit": integer}, ["target"]),
+        tool("desktop_screenshot", "Take a screenshot and save it to a file.",
+             {"output": string, "region": string, "monitor": integer},
+             ["output"]),
+        tool("clipboard_get", "Read the clipboard text."),
+        tool("clipboard_set", "Write text to the clipboard.",
+             {"text": string}, ["text"]),
+        tool("sysinfo", "Show a system resource overview."),
+        tool("launcher_check", "Check whether a process is alive, by name or pid.",
+             {"name": string, "pid": integer}),
+    ]
+
+
+def load_tools() -> list[dict]:
+    """Load the MCP tool list from tools.json (lazy, cached).
+
+    Only entries flagged "mcp_exposed" are listed, because those are the
+    tools this server can actually dispatch. Falls back to the built-in
+    list when tools.json is missing or unreadable.
+    """
+    global _TOOLS_CACHE
+    if _TOOLS_CACHE is not None:
+        return _TOOLS_CACHE
+    try:
+        path = os.path.join(_repo_root(), "tools.json")
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        tools = [
+            _tool_to_mcp_schema(entry)
+            for entry in data.get("tools", [])
+            if entry.get("mcp_exposed")
+        ]
+        if not tools:
+            raise ValueError("tools.json contains no mcp_exposed tools")
+        _TOOLS_CACHE = tools
+    except Exception:
+        _TOOLS_CACHE = _fallback_tools()
+    return _TOOLS_CACHE
+
+
+def _import(module_name: str):
+    """Import a sibling module lazily (inside a handler only)."""
+    _ensure_repo_on_path()
+    return importlib.import_module(module_name)
+
+
+def _error(message: str) -> dict:
+    return {"ok": False, "error": message}
+
+
+def _require(args: dict, name: str):
+    """Fetch a required argument or raise a clear ValueError."""
+    if name not in args or args[name] is None:
+        raise ValueError(f"missing required argument: {name}")
+    return args[name]
+
+
+def _as_bool(value, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return bool(value)
+
+
+# ---------------------------------------------------------------------------
+# Tool handlers. Each takes the arguments dict and returns a result dict
+# with an "ok" boolean. Imports happen here, never at module level.
+# ---------------------------------------------------------------------------
+def _mouse_result(result: dict) -> dict:
+    """Wrap a mouse_controller result (which has no 'ok') in {ok, ...}.
+
+    'landed' is the success signal: when the mouse did not end up within
+    2px of the target, the call ran but did not achieve its goal.
+    """
+    landed = result.get("landed", True)
+    wrapped = {"ok": bool(landed)}
+    wrapped.update(result)
+    if not landed:
+        wrapped["error"] = (
+            "mouse did not land within 2px of the target "
+            f"(error_px={result.get('error_px')})"
+        )
+    return wrapped
+
+
+def handle_mouse_move(args: dict) -> dict:
+    x = int(_require(args, "x"))
+    y = int(_require(args, "y"))
+    dry_run = _as_bool(args.get("dry_run"))
+    mc = _import("mouse_controller")
+    return _mouse_result(mc.move(x, y, dry_run))
+
+
+def handle_mouse_click(args: dict) -> dict:
+    mc = _import("mouse_controller")
+    x = args.get("x")
+    y = args.get("y")
+    return _mouse_result(mc.click(
+        None if x is None else int(x), None if y is None else int(y),
+        _as_bool(args.get("dry_run"))))
+
+
+def handle_mouse_drag(args: dict) -> dict:
+    x1 = int(_require(args, "x1"))
+    y1 = int(_require(args, "y1"))
+    x2 = int(_require(args, "x2"))
+    y2 = int(_require(args, "y2"))
+    dry_run = _as_bool(args.get("dry_run"))
+    mc = _import("mouse_controller")
+    return _mouse_result(mc.drag(x1, y1, x2, y2, dry_run))
+
+
+def handle_mouse_scroll(args: dict) -> dict:
+    clicks = int(_require(args, "clicks"))
+    x = args.get("x")
+    y = args.get("y")
+    dry_run = _as_bool(args.get("dry_run"))
+    mc = _import("mouse_controller")
+    return _mouse_result(mc.scroll(
+        clicks,
+        None if x is None else int(x), None if y is None else int(y),
+        dry_run))
+
+
+def handle_mouse_position(args: dict) -> dict:
+    mc = _import("mouse_controller")
+    result = mc.position()
+    return {"ok": True, "x": result["x"], "y": result["y"]}
+
+
+def handle_keyboard_api_write(args: dict) -> dict:
+    keyword = str(_require(args, "keyword"))
+    text = str(_require(args, "text"))
+    append = _as_bool(args.get("append"))
+    ki = _import("keyboard_input")
+    result = ki.api_write(keyword, text, append=append)
+    if not isinstance(result, dict):
+        return _error(f"api_write returned an unexpected value: {result!r}")
+    return result
+
+
+def handle_keyboard_write(args: dict) -> dict:
+    keyword = str(_require(args, "keyword"))
+    text = str(_require(args, "text"))
+    append = _as_bool(args.get("append"))
+    focus = args.get("focus", args.get("focus_point"))
+    focus_point = None
+    if focus is not None:
+        if not isinstance(focus, (list, tuple)) or len(focus) != 2:
+            raise ValueError("focus must be a [x, y] pair of integers")
+        focus_point = (int(focus[0]), int(focus[1]))
+    ki = _import("keyboard_input")
+    result = ki.write_text(keyword, text, focus_point, append=append)
+    if not isinstance(result, dict):
+        return _error(f"write_text returned an unexpected value: {result!r}")
+    return result
+
+
+def handle_keyboard_read(args: dict) -> dict:
+    keyword = str(_require(args, "keyword"))
+    ki = _import("keyboard_input")
+    result = ki.read_text(keyword)
+    if result is None:
+        return _error(f"window or Edit control not found: {keyword}")
+    if not isinstance(result, dict):
+        return _error(f"read_text returned an unexpected value: {result!r}")
+    return {"ok": True, **result}
+
+
+def handle_ui_window(args: dict) -> dict:
+    ud = _import("ui_detect")
+    keyword = args.get("keyword")
+    found = ud.windows(keyword if keyword is None else str(keyword))
+    return {"ok": True, "windows": found, "count": len(found)}
+
+
+def handle_ui_highlight(args: dict) -> dict:
+    image_path = str(_require(args, "image"))
+    box = str(_require(args, "box"))
+    color_name = args.get("color")
+    threshold = args.get("threshold")
+    if threshold is not None:
+        threshold = int(threshold)
+    ud = _import("ui_detect")
+    color = None
+    if color_name is not None:
+        colors = getattr(ud, "COLORS", {})
+        if str(color_name) not in colors:
+            raise ValueError(
+                f"unknown color: {color_name}, expected one of "
+                f"{sorted(colors)}")
+        color = colors[str(color_name)]
+    kwargs: dict = {}
+    if color is not None:
+        kwargs["color"] = color
+    if threshold is not None:
+        kwargs["threshold"] = threshold
+    try:
+        from PIL import Image
+    except ImportError:
+        return _error("Pillow is not installed, cannot load the image")
+    try:
+        image = Image.open(image_path)
+    except (OSError, ValueError) as exc:
+        return _error(f"cannot open image {image_path!r}: {exc}")
+    try:
+        result = ud.highlight_row(image, box, **kwargs)
+    finally:
+        try:
+            image.close()
+        except Exception:
+            pass
+    if not isinstance(result, dict):
+        return _error(f"highlight_row returned an unexpected value: {result!r}")
+    return {"ok": True, **result}
+
+
+def handle_desktop_scan(args: dict) -> dict:
+    target = str(_require(args, "target"))
+    exts = args.get("ext", args.get("exts"))
+    limit = args.get("limit")
+    if limit is not None:
+        limit = int(limit)
+    da = _import("desktop_automation")
+    result = da.scan_directory(
+        target,
+        list(exts) if exts is not None else None,
+        limit if limit is not None else 500)
+    if not isinstance(result, dict):
+        return _error(f"scan_directory returned an unexpected value: {result!r}")
+    if "error" in result:
+        return {"ok": False, "error": result["error"]}
+    return {"ok": True, **result}
+
+
+def handle_desktop_screenshot(args: dict) -> dict:
+    output = str(_require(args, "output"))
+    monitor = args.get("monitor")
+    if monitor is not None:
+        monitor = int(monitor)
+    da = _import("desktop_automation")
+    path = da.take_screenshot(output, args.get("region"), monitor)
+    return {"ok": True, "path": path, "output": path}
+
+
+def handle_clipboard_get(args: dict) -> dict:
+    da = _import("desktop_automation")
+    result = da.clip_get()
+    if not isinstance(result, dict):
+        return _error(f"clip_get returned an unexpected value: {result!r}")
+    return result
+
+
+def handle_clipboard_set(args: dict) -> dict:
+    text = str(_require(args, "text"))
+    da = _import("desktop_automation")
+    result = da.clip_set(text)
+    if not isinstance(result, dict):
+        return _error(f"clip_set returned an unexpected value: {result!r}")
+    return result
+
+
+def handle_sysinfo(args: dict) -> dict:
+    da = _import("desktop_automation")
+    result = da.system_info()
+    if not isinstance(result, dict):
+        return _error(f"system_info returned an unexpected value: {result!r}")
+    return {"ok": True, **result}
+
+
+def handle_launcher_check(args: dict) -> dict:
+    dl = _import("detached_launcher")
+    name = args.get("name")
+    pid = args.get("pid")
+    result = dl.check(
+        str(name) if name is not None else None,
+        int(pid) if pid is not None else None)
+    if not isinstance(result, dict):
+        return _error(f"check returned an unexpected value: {result!r}")
+    return result
+
+
+_HANDLERS = {
+    "mouse_move": handle_mouse_move,
+    "mouse_click": handle_mouse_click,
+    "mouse_drag": handle_mouse_drag,
+    "mouse_scroll": handle_mouse_scroll,
+    "mouse_position": handle_mouse_position,
+    "keyboard_api_write": handle_keyboard_api_write,
+    "keyboard_write": handle_keyboard_write,
+    "keyboard_read": handle_keyboard_read,
+    "ui_window": handle_ui_window,
+    "ui_highlight": handle_ui_highlight,
+    "desktop_scan": handle_desktop_scan,
+    "desktop_screenshot": handle_desktop_screenshot,
+    "clipboard_get": handle_clipboard_get,
+    "clipboard_set": handle_clipboard_set,
+    "sysinfo": handle_sysinfo,
+    "launcher_check": handle_launcher_check,
+}
+
+
+# ---------------------------------------------------------------------------
+# JSON-RPC 2.0 plumbing
+# ---------------------------------------------------------------------------
+def _send(payload: dict) -> None:
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def _handle_request(request: dict) -> dict | None:
+    """Handle one parsed JSON-RPC request. Returns the response, or None
+    for notifications (requests without an 'id')."""
+    request_id = request.get("id")
+    method = request.get("method")
+    params = request.get("params") or {}
+    if not isinstance(params, dict):
+        params = {}
+
+    if request_id is None:
+        # Notification (e.g. notifications/initialized): no response.
+        return None
+
+    def result(payload: dict) -> dict:
+        return {"jsonrpc": "2.0", "id": request_id, "result": payload}
+
+    def error(code: int, message: str) -> dict:
+        return {"jsonrpc": "2.0", "id": request_id,
+                "error": {"code": code, "message": message}}
+
+    if method == "initialize":
+        return result({
+            "protocolVersion": params.get("protocolVersion")
+            or DEFAULT_PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+        })
+    if method == "ping":
+        return result({})
+    if method == "tools/list":
+        return result({"tools": load_tools()})
+    if method == "tools/call":
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return error(-32602, "tools/call arguments must be an object")
+        handler = _HANDLERS.get(name) if isinstance(name, str) else None
+        if handler is None:
+            return error(-32602, f"unknown tool: {name!r}")
+        try:
+            outcome = handler(arguments)
+        except Exception as exc:  # noqa: BLE001 - never leak a traceback
+            outcome = _error(f"{type(exc).__name__}: {exc}")
+        if not isinstance(outcome, dict):
+            outcome = _error(f"handler returned an unexpected value: {outcome!r}")
+        return result({
+            "content": [{
+                "type": "text",
+                "text": json.dumps(outcome, ensure_ascii=False),
+            }],
+            "isError": not outcome.get("ok", False),
+        })
+    return error(-32601, f"method not found: {method}")
+
+
+def main() -> None:
+    """Read line-delimited JSON-RPC from stdin, write responses to stdout."""
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            request = json.loads(line)
+        except json.JSONDecodeError:
+            _send({"jsonrpc": "2.0", "id": None,
+                   "error": {"code": -32700, "message": "Parse error"}})
+            continue
+        if not isinstance(request, dict):
+            _send({"jsonrpc": "2.0", "id": None,
+                   "error": {"code": -32600,
+                             "message": "Invalid Request: expected a JSON object"}})
+            continue
+        try:
+            response = _handle_request(request)
+        except Exception as exc:  # noqa: BLE001 - last-resort guard
+            response = {"jsonrpc": "2.0", "id": request.get("id"),
+                        "error": {"code": -32603,
+                                  "message": f"Internal error: {type(exc).__name__}: {exc}"}}
+        if response is not None:
+            _send(response)
+
+
+if __name__ == "__main__":
+    main()

@@ -12,7 +12,8 @@
     python desktop_automation.py clip-get
     python desktop_automation.py clip-set "文本"
     python desktop_automation.py sysinfo
-    python desktop_automation.py trash <文件1> <文件2> ... --yes [--allow-protected] [--dry-run]
+    python desktop_automation.py doctor
+    python desktop_automation.py trash <file1> <file2> ... --yes [--allow-protected] [--dry-run]
     python desktop_automation.py mouse position|size|move|click|doubleclick|rightclick|drag|scroll
 
 鼠标控制详见 mouse_controller.py，支持 --dry-run 预览与左上角 Failsafe 急停。
@@ -32,13 +33,15 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import logging
 import subprocess
 import sys
 from pathlib import Path
 
-# Windows 回收站依赖 send2trash，缺失时降级为拒绝删除
+# Windows Recycle Bin support needs send2trash; without it, deletion
+# is refused rather than falling back to permanent deletion.
 try:
     from send2trash import send2trash
 
@@ -46,7 +49,38 @@ try:
 except ImportError:
     HAS_TRASH = False
 
-import psutil
+# psutil is optional so that `doctor` can report it as missing instead
+# of crashing at import time on a machine without it.
+try:
+    import psutil
+
+    HAS_PSUTIL = True
+except ImportError:
+    psutil = None  # type: ignore[assignment]
+    HAS_PSUTIL = False
+
+# Optional config support (config.py / config.json next to the scripts).
+# If config.py cannot be imported, built-in defaults are used.
+try:
+    from config import load_config as _load_config
+except ImportError:
+    _load_config = None  # type: ignore[assignment]
+
+_CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
+
+# Packages doctor() checks for; a missing one is reported, not fatal.
+REQUIRED_PACKAGES = ["send2trash", "psutil", "pyautogui", "pyperclip", "PIL"]
+# Scripts doctor() checks for, relative to this file's directory.
+EXPECTED_SCRIPTS = [
+    "desktop_automation.py",
+    "mouse_controller.py",
+    "keyboard_input.py",
+    "ui_detect.py",
+    "dpi_utils.py",
+    "detached_launcher.py",
+    "config.py",
+]
+MIN_PYTHON = (3, 10)
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +93,90 @@ PROTECTED_DIRS = {
     Path.home() / "Documents",
     Path.home(),
 }
+
+
+def _effective_protected_dirs() -> set[Path]:
+    """Protected dirs in force: config.json's list when that file
+    exists and yields a non-empty list, otherwise PROTECTED_DIRS."""
+    if _load_config is not None and _CONFIG_PATH.exists():
+        try:
+            dirs = _load_config(path=_CONFIG_PATH).get("protected_dirs")
+            if isinstance(dirs, list) and dirs:
+                return {Path(str(d)).expanduser() for d in dirs}
+        except Exception:  # noqa: BLE001 - bad config falls back silently
+            pass
+    return set(PROTECTED_DIRS)
+
+
+def _effective_batch_limit() -> int:
+    """Trash batch limit in force: config.json's value when that file
+    exists, otherwise MAX_BATCH."""
+    if _load_config is not None and _CONFIG_PATH.exists():
+        try:
+            limit = _load_config(path=_CONFIG_PATH).get("trash", {}).get(
+                "batch_limit"
+            )
+            if isinstance(limit, int) and limit > 0:
+                return limit
+        except Exception:  # noqa: BLE001 - bad config falls back silently
+            pass
+    return MAX_BATCH
+
+
+def _package_available(name: str) -> bool:
+    """Best-effort check that a package is importable (never raises)."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:  # noqa: BLE001 - e.g. broken package metadata
+        return False
+
+
+def _dpi_aware_status() -> bool | None:
+    """DPI awareness status, best-effort.
+
+    Returns True/False on Windows (via dpi_utils when available),
+    None on other platforms where the concept does not apply.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        from dpi_utils import ensure_dpi_awareness
+
+        return bool(ensure_dpi_awareness())
+    except Exception:  # noqa: BLE001 - DPI failure must not break doctor
+        return False
+
+
+def doctor() -> dict:
+    """Check the environment and return a machine-readable JSON report.
+
+    Keys: ok, python_version, python_ok, packages, dpi_aware,
+    scripts_present, config_present. ``dpi_aware`` is None on
+    non-Windows platforms (unavailable there). ``ok`` is True only
+    when the Python version, every required package and every
+    expected script are present; a missing config.json does not
+    affect it because config is optional.
+    """
+    python_ok = sys.version_info >= MIN_PYTHON
+    packages = {name: _package_available(name) for name in REQUIRED_PACKAGES}
+    here = Path(__file__).resolve().parent
+    scripts_present = {
+        name: (here / name).exists() for name in EXPECTED_SCRIPTS
+    }
+    ok = bool(
+        python_ok
+        and all(packages.values())
+        and all(scripts_present.values())
+    )
+    return {
+        "ok": ok,
+        "python_version": sys.version.split()[0],
+        "python_ok": python_ok,
+        "packages": packages,
+        "dpi_aware": _dpi_aware_status(),
+        "scripts_present": scripts_present,
+        "config_present": _CONFIG_PATH.exists(),
+    }
 
 
 def _normalise_exts(exts: list[str] | None) -> list[str] | None:
@@ -253,7 +371,11 @@ def clip_set(text: str) -> dict:
 
 
 def system_info() -> dict:
-    """返回系统资源概览（只读）。磁盘用量取主目录所在驱动器。"""
+    """Return a system resource overview (read-only). Disk usage is
+    taken from the drive containing the home directory. Without
+    psutil this returns a JSON error object instead of crashing."""
+    if not HAS_PSUTIL or psutil is None:
+        return {"ok": False, "error": "psutil is not installed"}
     mem = psutil.virtual_memory()
     # Windows 上 Path.home().anchor 如 "C:\\"；Linux 上为 "/"。
     # 原代码写死 "/"，在 Windows 上会报到错误的驱动器。
@@ -275,19 +397,25 @@ def move_to_trash(
     allow_protected: bool = False,
     dry_run: bool = False,
 ) -> dict:
-    """将文件移入回收站，需显式确认，单批不超过 10 项。
+    """Move files to the Recycle Bin; requires explicit confirmation,
+    at most one batch (default 10 items, or the config value).
 
-    - 符号链接一律拒绝（不跟随链接删除其目标）。
-    - 受保护目录本身一律拒绝；其下的文件须 --allow-protected 才允许。
-    - 删除前用 logging 记录解析后的绝对路径。
-    - dry_run 只列出将要删除的项，不调用 send2trash、不需 --yes。
+    - Symlinks are always refused (their target is never followed).
+    - A protected directory itself is always refused; files under one
+      need --allow-protected. Protected dirs come from config.json
+      when it exists, otherwise from PROTECTED_DIRS.
+    - The resolved absolute path is logged before deletion.
+    - dry_run only lists what would be deleted; it does not call
+      send2trash and does not need --yes.
     """
     if not dry_run and not HAS_TRASH:
         return {"error": "未安装 send2trash，出于安全考虑拒绝永久删除"}
     if not dry_run and not confirmed:
         return {"error": "删除操作需要 --yes 显式确认"}
-    if len(paths) > MAX_BATCH:
-        return {"error": f"单批最多 {MAX_BATCH} 项，当前 {len(paths)} 项"}
+    batch_limit = _effective_batch_limit()
+    if len(paths) > batch_limit:
+        return {"error": f"单批最多 {batch_limit} 项，当前 {len(paths)} 项"}
+    protected_dirs = _effective_protected_dirs()
 
     results: dict = {
         "dry_run": dry_run,
@@ -310,7 +438,7 @@ def move_to_trash(
         if not p.exists():
             results["failed"].append({"path": str(p), "reason": "不存在"})
             continue
-        if p in PROTECTED_DIRS:
+        if p in protected_dirs:
             results["failed"].append(
                 {"path": str(p), "reason": "拒绝删除受保护目录"}
             )
@@ -318,7 +446,7 @@ def move_to_trash(
         if p.is_dir():
             results["failed"].append({"path": str(p), "reason": "拒绝删除目录"})
             continue
-        if any(p.is_relative_to(protected) for protected in PROTECTED_DIRS):
+        if any(p.is_relative_to(protected) for protected in protected_dirs):
             if not allow_protected:
                 results["failed"].append(
                     {
@@ -368,6 +496,7 @@ def main() -> None:
     p_clip = sub.add_parser("clip-set", help="写入剪贴板")
     p_clip.add_argument("text")
     sub.add_parser("sysinfo", help="系统资源概览")
+    sub.add_parser("doctor", help="Check environment and print a JSON report")
 
     p_trash = sub.add_parser("trash", help="文件移入回收站（需确认）")
     p_trash.add_argument("paths", nargs="+")
@@ -396,6 +525,12 @@ def main() -> None:
         print_report(clip_set(args.text))
     elif args.command == "sysinfo":
         print_report(system_info())
+    elif args.command == "doctor":
+        try:
+            print_report(doctor())
+        except Exception as exc:  # noqa: BLE001 - doctor must emit JSON, never a traceback
+            print_report({"ok": False, "error": f"doctor check failed: {exc}"})
+            sys.exit(2)
     elif args.command == "trash":
         print_report(
             move_to_trash(args.paths, args.yes, args.allow_protected,

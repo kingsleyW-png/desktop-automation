@@ -1,3 +1,9 @@
+> **Note:** This is the historical record of the 2026-12-03 WeChat 4.x
+> end-to-end tests, originally written in Chinese and kept unchanged
+> below. For the current English rules derived from it, see
+> [SKILL.md](SKILL.md) and
+> [references/ui-detection.md](references/ui-detection.md).
+
 # 微信桌面自动化两次测试 · 完成报告
 
 > 仓库版。对应本地交付物：`微信自动化两次测试完成报告.md`

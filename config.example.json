@@ -1,0 +1,40 @@
+{
+  "_comment": "Example configuration for desktop-automation. Copy this file to config.json next to the scripts and edit the values. JSON has no comments, so this _comment field explains each section in English. All sections are optional: any missing section falls back to the built-in defaults in config.py, and a missing or malformed config.json never crashes the tools.",
+  "allowed_apps": [
+    "WeChat"
+  ],
+  "colour_thresholds": {
+    "emoji_yellow": {
+      "b_max": 140,
+      "g_max": 235,
+      "g_min": 120,
+      "r_gt_g": true,
+      "r_min": 190
+    },
+    "wechat_green": {
+      "b_max": 170,
+      "g_min": 150,
+      "r_max": 100
+    }
+  },
+  "dpi": {
+    "aware": true,
+    "default_scale": 1.0
+  },
+  "protected_dirs": [
+    "~/Desktop",
+    "~/Downloads",
+    "~/Documents",
+    "~"
+  ],
+  "require_confirm_actions": [
+    "trash",
+    "delete"
+  ],
+  "trash": {
+    "batch_limit": 10
+  },
+  "verify_region": {
+    "min_proportion": 0.005
+  }
+}

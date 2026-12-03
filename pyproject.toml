@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "desktop-automation"
+version = "0.2.0"
+description = "Safe, precision-first Windows desktop automation: mouse control, keyboard input, UI detection, screenshots, clipboard and detached process launching."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "pyautogui>=0.9.54",
+    "pyperclip>=1.9.0",
+    "Pillow>=11.0.0",
+    "psutil>=6.0.0",
+    "openpyxl>=3.1.0",
+    "watchdog>=6.0.0",
+    "requests>=2.32.0",
+    "send2trash>=1.8.0",
+]
+
+[project.scripts]
+desktop-automation = "desktop_automation:main"
+desktop-automation-mcp = "mcp_server:main"
+
+[tool.setuptools]
+py-modules = [
+    "desktop_automation",
+    "detached_launcher",
+    "dpi_utils",
+    "keyboard_input",
+    "mcp_server",
+    "mouse_controller",
+    "ui_detect",
+]

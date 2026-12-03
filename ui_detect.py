@@ -169,13 +169,37 @@ except AttributeError:
 SW_RESTORE = 9
 
 # --- 魔法数字收敛（来源见各注释）-------------------------------------------
-# 颜色阈值针对浅色主题、微信 4.x 实测；深色主题或其他应用需重新标定。
+# Colour thresholds calibrated for a light theme, WeChat 4.x;
+# re-calibrate for dark themes or other apps. Values may be
+# overridden via config.json (colour_thresholds); when no config
+# file exists the defaults below apply unchanged.
 WECHAT_GREEN = {"r_max": 100, "g_min": 150, "b_max": 170}
 EMOJI_YELLOW = {"r_min": 190, "g_min": 120, "g_max": 235, "b_max": 140, "r_gt_g": True}
-COLORS = {"green": WECHAT_GREEN, "yellow": EMOJI_YELLOW}
 
-# verify_region：内容出现判定——非背景像素占区域面积的最小比例（0.5%）。
+# verify_region: minimum proportion of non-background pixels
+# (fraction of region area) that counts as content present (0.5%).
 VERIFY_CONTENT_FRACTION = 0.005
+
+# --- Config overrides (trivial, safe) ------------------------------------
+# Only well-formed config values replace the constants above; any
+# missing, malformed or partial config leaves the defaults in place,
+# so detection logic and behaviour are unchanged without config.json.
+try:
+    from config import load_config as _ui_load_config
+
+    _ui_cfg = _ui_load_config()
+    _ui_thresholds = _ui_cfg.get("colour_thresholds") or {}
+    if isinstance(_ui_thresholds.get("wechat_green"), dict):
+        WECHAT_GREEN = dict(_ui_thresholds["wechat_green"])
+    if isinstance(_ui_thresholds.get("emoji_yellow"), dict):
+        EMOJI_YELLOW = dict(_ui_thresholds["emoji_yellow"])
+    _ui_verify = _ui_cfg.get("verify_region") or {}
+    if isinstance(_ui_verify.get("min_proportion"), (int, float)):
+        VERIFY_CONTENT_FRACTION = float(_ui_verify["min_proportion"])
+except Exception:  # noqa: BLE001 - config is optional; keep defaults
+    pass
+
+COLORS = {"green": WECHAT_GREEN, "yellow": EMOJI_YELLOW}
 # verify_region：像素与众数背景色任一通道差超过该值即算“非背景”。
 BACKGROUND_DELTA = 30
 # verify_region：单独统计的“深色像素”定义（各通道均低于该值即算深色）。
