@@ -50,6 +50,12 @@ DEFAULT_WINDOW_KEYWORDS = ("微信", "WeChat")
 # Minimum non-background pixel count inside the input box to confirm text
 # was pasted (even a 1-character message renders >15 dark pixels).
 MIN_INPUT_CONTENT_PIXELS = 15
+# Minimum added non-background pixels inside the chat input box during contact
+# search to detect an accidental leak of the contact name into the chat input
+# (larger than a 2x18 blinking caret so focus-out never false-positives).
+MIN_SEARCH_LEAK_PIXELS = 45
+# Minimum changed pixels in the search dropdown box to confirm it opened/closed.
+MIN_DROPDOWN_CHANGED_PIXELS = 60
 # Minimum green pixels in the sidebar chat-icon box when the Chat tab is active.
 MIN_CHAT_TAB_GREEN_PIXELS = 25
 # Minimum changed pixels in the chat history area after sending a message.
@@ -80,6 +86,10 @@ def compute_wechat_layout(client_rect: list[int] | tuple[int, int, int, int]) ->
     input_top_y = cy1 - min(155, max(120, int(h * 0.24)))
 
     sidebar_chat_box = (cx0 + 8, cy0 + 82, cx0 + 58, cy0 + 145)
+    search_box_point = (
+        cx0 + max(88, min(160, (chat_pane_x0 - cx0 - 60) // 2 + 50)),
+        cy0 + 38,
+    )
     search_dropdown_box = (cx0 + 62, cy0 + 62, min(cx1 - 10, cx0 + 315), min(cy1 - 20, cy0 + 320))
     chat_area_box = (chat_pane_x0, cy0 + 68, cx1 - 16, max(cy0 + 140, input_top_y - 12))
     input_text_box = (chat_pane_x0 + 6, input_top_y + 8, cx1 - 20, cy1 - 56)
@@ -93,6 +103,7 @@ def compute_wechat_layout(client_rect: list[int] | tuple[int, int, int, int]) ->
     return {
         "client_rect": [cx0, cy0, cx1, cy1],
         "sidebar_chat_box": sidebar_chat_box,
+        "search_box_point": search_box_point,
         "search_dropdown_box": search_dropdown_box,
         "chat_area_box": chat_area_box,
         "input_text_box": input_text_box,
@@ -436,7 +447,7 @@ def wechat_send(
                        interval=max(poll, 0.03), clock=clock, sleeper=sleep)
         timer.end_step()
 
-        # -- 4. search and open contact via Ctrl+F ----------------------
+        # -- 4. search and open contact via search box + Ctrl+F ---------
         timer.start_step("select_contact")
         if not _ensure_fg():
             timer.end_step()
@@ -444,7 +455,16 @@ def wechat_send(
                          contact=contact, window=resolved_keyword, hwnd=int(hwnd))
 
         dropdown_box = layout["search_dropdown_box"]
+        input_box = layout["input_text_box"]
         before_search_img = deps["capture_box"](dropdown_box)
+        before_input_img = deps["capture_box"](input_box)
+        before_input_non_bg = _count_non_background_pixels(before_input_img)
+
+        # Explicitly click the search box first so focus leaves the active chat
+        # input even if Ctrl+F is dropped by an IME or busy Qt event loop.
+        sbx, sby = layout["search_box_point"]
+        deps["mouse_click"](sbx, sby)
+        sleep(0.05 if is_fast else 0.08)
 
         hk = deps["hotkey"](["ctrl", "f"], resolved_keyword)
         if isinstance(hk, dict) and not hk.get("ok", True):
@@ -462,13 +482,58 @@ def wechat_send(
             return _fail(timer, (pasted_contact or {}).get("error", "failed to paste contact name"),
                          contact=contact, window=resolved_keyword, hwnd=int(hwnd))
 
-        # Wait early-exit for the search dropdown to render matching results.
+        # Guard against focus leak: verify the search dropdown actually appeared
+        # AND the contact name did not leak into the active chat's input box.
+        # NEVER press Enter if either check fails — pressing Enter in a chat
+        # input box would send the contact name as a message to the wrong chat.
         def _dropdown_updated() -> bool:
             cur = deps["capture_box"](dropdown_box)
-            return _count_changed_pixels(before_search_img, cur) >= 60
+            return _count_changed_pixels(before_search_img, cur) >= MIN_DROPDOWN_CHANGED_PIXELS
 
-        wait_until(_dropdown_updated, timeout=min(wait_timeout, 2.0),
-                   interval=max(poll, 0.04), clock=clock, sleeper=sleep)
+        dropdown_ready, _el, _pl = wait_until(
+            _dropdown_updated, timeout=min(wait_timeout, 2.0),
+            interval=max(poll, 0.04), clock=clock, sleeper=sleep)
+
+        after_input_img = deps["capture_box"](input_box)
+        after_input_non_bg = _count_non_background_pixels(after_input_img)
+        input_leaked = (
+            (after_input_non_bg - before_input_non_bg) >= MIN_SEARCH_LEAK_PIXELS
+            and _count_changed_pixels(before_input_img, after_input_img) >= MIN_SEARCH_LEAK_PIXELS
+        )
+
+        if input_leaked:
+            # Best-effort cleanup of the accidentally pasted contact name from
+            # the chat input box; do NOT press Enter.
+            try:
+                fx_clean, fy_clean = layout["input_focus_point"]
+                deps["mouse_click"](fx_clean, fy_clean)
+                deps["hotkey"](["ctrl", "a"], resolved_keyword)
+                deps["hotkey"](["backspace"], resolved_keyword)
+            except Exception:  # noqa: BLE001
+                pass
+            timer.end_step()
+            return _fail(
+                timer,
+                "contact search leaked into chat input box: aborted without pressing Enter",
+                contact=contact, window=resolved_keyword, hwnd=int(hwnd),
+                switched_to_chat_tab=switched_to_chat_tab,
+                search_verified=False,
+            )
+
+        if not dropdown_ready:
+            try:
+                deps["hotkey"](["escape"], resolved_keyword)
+            except Exception:  # noqa: BLE001
+                pass
+            timer.end_step()
+            return _fail(
+                timer,
+                "search dropdown did not appear for contact: aborted without pressing Enter",
+                contact=contact, window=resolved_keyword, hwnd=int(hwnd),
+                switched_to_chat_tab=switched_to_chat_tab,
+                search_verified=False,
+            )
+
         sleep(0.12 if is_fast else 0.20)
 
         if not _ensure_fg():
@@ -476,12 +541,37 @@ def wechat_send(
             return _fail(timer, "WeChat lost foreground before opening contact",
                          contact=contact, window=resolved_keyword, hwnd=int(hwnd))
 
+        dropdown_open_img = deps["capture_box"](dropdown_box)
         enter_res = deps["hotkey"](["enter"], resolved_keyword)
         if isinstance(enter_res, dict) and not enter_res.get("ok", True):
             timer.end_step()
             return _fail(timer, enter_res.get("error", "Enter to open contact failed"),
                          contact=contact, window=resolved_keyword, hwnd=int(hwnd))
-        sleep(0.14 if is_fast else 0.22)
+
+        # Confirm the search dropdown actually dismissed after Enter (meaning a
+        # search result was opened rather than staying stuck on no results).
+        def _dropdown_closed() -> bool:
+            cur = deps["capture_box"](dropdown_box)
+            return _count_changed_pixels(dropdown_open_img, cur) >= MIN_DROPDOWN_CHANGED_PIXELS
+
+        dropdown_closed, _el, _pl = wait_until(
+            _dropdown_closed, timeout=min(wait_timeout, 1.5),
+            interval=max(poll, 0.04), clock=clock, sleeper=sleep)
+        if not dropdown_closed:
+            try:
+                deps["hotkey"](["escape"], resolved_keyword)
+            except Exception:  # noqa: BLE001
+                pass
+            timer.end_step()
+            return _fail(
+                timer,
+                "search dropdown did not close after pressing Enter (contact not opened): aborting send",
+                contact=contact, window=resolved_keyword, hwnd=int(hwnd),
+                switched_to_chat_tab=switched_to_chat_tab,
+                search_verified=False,
+            )
+
+        sleep(0.10 if is_fast else 0.18)
         timer.end_step()
 
         # -- 5. focus input box & paste message -------------------------

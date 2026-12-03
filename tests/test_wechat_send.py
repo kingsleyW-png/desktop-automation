@@ -107,11 +107,17 @@ class TestActivateHardening(unittest.TestCase):
 
 class FakeWeChatDeps:
     def __init__(self, *, start_on_chat_tab=True, paste_populates_input=True,
-                 send_updates_chat=True):
+                 send_updates_chat=True, search_opens_dropdown=True,
+                 search_leaks_into_input=False, enter_closes_dropdown=True):
         self.on_chat_tab = start_on_chat_tab
         self.paste_populates_input = paste_populates_input
         self.send_updates_chat = send_updates_chat
+        self.search_opens_dropdown = search_opens_dropdown
+        self.search_leaks_into_input = search_leaks_into_input
+        self.enter_closes_dropdown = enter_closes_dropdown
         self.search_pasted = False
+        self.dropdown_open = False
+        self.leaked_into_input = False
         self.msg_pasted = False
         self.msg_sent = False
         self.events: list[tuple] = []
@@ -161,11 +167,12 @@ class FakeWeChatDeps:
             return _make_sidebar_img(self.on_chat_tab)
         if box == self.layout["search_dropdown_box"]:
             img = Image.new("RGB", (250, 250), (255, 255, 255))
-            if self.search_pasted:
+            if self.dropdown_open:
                 ImageDraw.Draw(img).rectangle([10, 10, 200, 70], fill=(220, 220, 220))
             return img
         if box == self.layout["input_text_box"]:
-            return _make_input_img(self.msg_pasted and self.paste_populates_input)
+            has_text = self.leaked_into_input or (self.msg_pasted and self.paste_populates_input)
+            return _make_input_img(has_text)
         if box == self.layout["send_btn_search_box"]:
             return _make_send_btn_img()
         if box == self.layout["chat_area_box"]:
@@ -174,14 +181,26 @@ class FakeWeChatDeps:
 
     def hotkey(self, keys, keyword=None):
         self.events.append(("hotkey", list(keys), keyword))
-        if keys == ["enter"] and self.msg_pasted:
-            self.msg_sent = True
+        if keys == ["backspace"] and self.leaked_into_input:
+            self.leaked_into_input = False
+        if keys == ["escape"]:
+            self.dropdown_open = False
+        if keys == ["enter"]:
+            if self.dropdown_open and not self.msg_pasted:
+                if self.enter_closes_dropdown:
+                    self.dropdown_open = False
+            elif self.msg_pasted:
+                self.msg_sent = True
         return {"ok": True, "keys": list(keys)}
 
     def paste_text(self, text, timeout):
         self.events.append(("paste", text))
         if not self.search_pasted:
             self.search_pasted = True
+            if self.search_opens_dropdown:
+                self.dropdown_open = True
+            if self.search_leaks_into_input:
+                self.leaked_into_input = True
         else:
             self.msg_pasted = True
         return {"ok": True, "chars": len(text), "clipboard_verified": True}
@@ -254,6 +273,53 @@ class TestWeChatSend(unittest.TestCase):
                              _deps=deps.as_dict())
         self.assertFalse(res["ok"])
         self.assertIn("empty", res["error"])
+        self.assertFalse(deps.msg_sent)
+
+    def test_aborts_without_enter_when_dropdown_never_appears(self):
+        deps = FakeWeChatDeps(start_on_chat_tab=True, search_opens_dropdown=False)
+        res = ws.wechat_send("Alice", "不应发送", profile="fast",
+                             _deps=deps.as_dict())
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["search_verified"])
+        self.assertIn("dropdown", res["error"])
+        enter_events = [e for e in deps.events if e[0] == "hotkey" and e[1] == ["enter"]]
+        self.assertEqual(enter_events, [], "Must NEVER press Enter when search dropdown did not open")
+        self.assertFalse(deps.msg_pasted)
+        self.assertFalse(deps.msg_sent)
+
+    def test_aborts_and_cleans_up_when_contact_leaks_into_chat_input(self):
+        # Regression test: if Ctrl+F fails and the contact name is pasted into
+        # the currently open chat's message box, wechat_send MUST NOT press
+        # Enter (which would send the contact name to the wrong chat) and must
+        # clear the leaked draft.
+        deps = FakeWeChatDeps(
+            start_on_chat_tab=True,
+            search_opens_dropdown=False,
+            search_leaks_into_input=True,
+        )
+        res = ws.wechat_send("Bob", "不应发送", profile="fast",
+                             _deps=deps.as_dict())
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["search_verified"])
+        self.assertIn("leaked", res["error"])
+        enter_events = [e for e in deps.events if e[0] == "hotkey" and e[1] == ["enter"]]
+        self.assertEqual(enter_events, [], "Must NEVER press Enter when contact name leaked into chat input")
+        self.assertFalse(deps.leaked_into_input, "Leaked contact name should be cleared from chat input")
+        self.assertFalse(deps.msg_pasted)
+        self.assertFalse(deps.msg_sent)
+
+    def test_aborts_when_dropdown_does_not_close_after_enter(self):
+        deps = FakeWeChatDeps(
+            start_on_chat_tab=True,
+            search_opens_dropdown=True,
+            enter_closes_dropdown=False,
+        )
+        res = ws.wechat_send("NonExistentUser", "不应发送", profile="fast",
+                             _deps=deps.as_dict())
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["search_verified"])
+        self.assertIn("did not close", res["error"])
+        self.assertFalse(deps.msg_pasted)
         self.assertFalse(deps.msg_sent)
 
     def test_mcp_dispatch_wechat_send(self):
