@@ -10,6 +10,19 @@ agent_created: true
 
 提供一组安全优先的 Windows 桌面自动化脚本，已在实际环境中验证通过。涵盖鼠标控制、文件只读扫描、剪贴板、截图、系统信息与回收站安全删除，并解决了"GUI 程序随命令结束被回收"的环境限制。
 
+## Patch notes (2026-12-03)
+
+本次补丁（P0 修复，高层级清单；细节见各脚本 docstring）：
+- **回收站删除更严**：`trash` 拒绝符号链接；受保护目录（桌面/下载/文档/主目录）下的文件须 `--allow-protected` 才允许删除；删除前记录解析后的路径；新增 `--dry-run` 只列出将要删除的项，不实际删除。
+- **扫描更稳**：`scan` 的 stat 失败文件记入 `skipped` 而不是让扫描崩溃；扩展名自动补前导点（`txt` 与 `.txt` 等价）；新增 `--limit`（默认 500）；明确为非递归（仅顶层文件）。
+- **截图更严**：`screenshot` 只接受 png/jpg/bmp 后缀；新增 `--region x,y,w,h` 与 `--monitor`（显示器索引，尽力而为：仅做越界校验）。
+- **系统信息修正**：`sysinfo` 的磁盘用量取主目录所在驱动器，不再写死 `/`。
+- **剪贴板**：`clip-get` / `clip-set` 在剪贴板被锁或为空时返回 JSON 错误对象，而不是抛未处理异常。
+- **鼠标转发**：统一入口经 subprocess 转发到同目录的 `mouse_controller.py`，并原样传递其退出码；鼠标坐标按多显示器虚拟屏幕校验，点击坐标须成对提供，移动后校验落点。
+- **界面识别**：`parse_box` 拒绝负坐标与倒置 box；`highlight_row` 在多个候选段时取最长的段；`grid_centers` 按中位间距剔除离群点。
+- **启动器更正**：`DETACHED_PROCESS` 标志经实验证明对跨命令存活无效，真正机制是宿主后台任务托管；`launch` 校验可执行文件是否存在、启动失败返回 JSON 错误、约 1 秒内轮询确认存活；`check` 新增 `--pid` 精确检查（返回 pid / create_time / exe）。
+- **安装脚本**：`install.ps1` 无 `--force` 时不再删除已存在的目标目录，带 `--force` 时先备份再覆盖；复制全部文档（SKILL.md、README.md、TEST_REPORT.md）；要求 Python >= 3.10。
+
 ## 环境准备
 
 脚本依赖 Python 包：`pyautogui`、`pyperclip`、`Pillow`、`psutil`、`openpyxl`、`watchdog`、`requests`、`send2trash`。
@@ -25,39 +38,39 @@ python -m venv .venv
 
 ## 可用脚本
 
-四个脚本位于 `scripts/`：`desktop_automation.py`（统一入口与基础工具）、`mouse_controller.py`（鼠标控制）、`keyboard_input.py`（键盘输入）、`ui_detect.py`（界面状态识别）；`detached_launcher.py` 负责独立进程启动与检查。
+五个脚本位于仓库根目录：`desktop_automation.py`（统一入口与基础工具）、`mouse_controller.py`（鼠标控制）、`keyboard_input.py`（键盘输入）、`ui_detect.py`（界面状态识别）；`detached_launcher.py` 负责独立进程启动与检查。
 
 ### 鼠标控制
 
 ```bash
-.venv/Scripts/python scripts/mouse_controller.py position
-.venv/Scripts/python scripts/mouse_controller.py size
-.venv/Scripts/python scripts/mouse_controller.py move 100 200 [--dry-run]
-.venv/Scripts/python scripts/mouse_controller.py click [x] [y] [--dry-run]
-.venv/Scripts/python scripts/mouse_controller.py doubleclick [x] [y] [--dry-run]
-.venv/Scripts/python scripts/mouse_controller.py rightclick [x] [y] [--dry-run]
-.venv/Scripts/python scripts/mouse_controller.py drag 100 200 300 400 [--dry-run]
-.venv/Scripts/python scripts/mouse_controller.py scroll 5 [--dry-run]
+.venv/Scripts/python mouse_controller.py position
+.venv/Scripts/python mouse_controller.py size
+.venv/Scripts/python mouse_controller.py move 100 200 [--dry-run]
+.venv/Scripts/python mouse_controller.py click [x] [y] [--dry-run]
+.venv/Scripts/python mouse_controller.py doubleclick [x] [y] [--dry-run]
+.venv/Scripts/python mouse_controller.py rightclick [x] [y] [--dry-run]
+.venv/Scripts/python mouse_controller.py drag 100 200 300 400 [--dry-run]
+.venv/Scripts/python mouse_controller.py scroll 5 [--dry-run]
 ```
 
 也可经统一入口调用：`desktop_automation.py mouse <命令> [参数]`。
 
-安全机制：鼠标移到屏幕左上角 (0,0) 触发 Failsafe 立即中止；`--dry-run` 只预览不执行；坐标越界拒绝；滚轮限幅 -100 至 100。
+安全机制：鼠标移到屏幕左上角 (0,0) 触发 Failsafe 立即中止；`--dry-run` 只预览不执行；坐标按多显示器虚拟屏幕校验，越界拒绝；点击坐标须成对提供，只给一个时拒绝；移动后校验落点（误差 ≤2px 才算 landed）；滚轮限幅 -100 至 100。
 
 执行真实鼠标操作前，先用 `position` 记录原位置，操作后用 `move` 还原，避免干扰用户桌面。涉及点击应用时，先用 Windows API 将目标窗口置前，再点击，防止误触其他窗口。
 
 ### 键盘文字输入
 
-模块 `scripts/keyboard_input.py`。提供三种打字方式，可靠性按以下顺序递减：
+模块 `keyboard_input.py`。提供三种打字方式，可靠性按以下顺序递减：
 
 ```bash
-.venv/Scripts/python scripts/keyboard_input.py list                       # 列出窗口标题
-.venv/Scripts/python scripts/keyboard_input.py window <关键字>             # 窗口可见性与矩形
-.venv/Scripts/python scripts/keyboard_input.py api <窗口关键字> <文本>      # API 直接写入（推荐）
-.venv/Scripts/python scripts/keyboard_input.py write <窗口关键字> <文本> [--focus X Y]  # 自动降级
-.venv/Scripts/python scripts/keyboard_input.py read <窗口关键字>           # 读取控件文本（只读验证）
-.venv/Scripts/python scripts/keyboard_input.py paste <文本>               # 剪贴板粘贴
-.venv/Scripts/python scripts/keyboard_input.py keys <文本>                # 模拟按键
+.venv/Scripts/python keyboard_input.py list                       # 列出窗口标题
+.venv/Scripts/python keyboard_input.py window <关键字>             # 窗口可见性与矩形
+.venv/Scripts/python keyboard_input.py api <窗口关键字> <文本>      # API 直接写入（推荐）
+.venv/Scripts/python keyboard_input.py write <窗口关键字> <文本> [--focus X Y]  # 自动降级
+.venv/Scripts/python keyboard_input.py read <窗口关键字>           # 读取控件文本（只读验证）
+.venv/Scripts/python keyboard_input.py paste <文本>               # 剪贴板粘贴
+.venv/Scripts/python keyboard_input.py keys <文本>                # 模拟按键
 ```
 
 关键实测结论（必须遵守）：
@@ -67,7 +80,7 @@ python -m venv .venv
 - **Chromium / 浏览器地址栏例外**：Chrome、Edge 等浏览器的地址栏是 Chromium 自绘控件，不是标准 Win32 Edit，`api` 写入会返回"未找到 Edit 控件"。此时改用剪贴板粘贴流程：`SetForegroundWindow` → 鼠标点击地址栏 → `Ctrl+A` → 剪贴板写 URL → `Ctrl+V` → `Enter`。已实测此流程可完成真实网页导航。
 - **微信 / Qt 自绘窗口例外（2026-12-03 实测）**：微信 4.x 主窗口类为 `Qt51514QWindowIcon`，枚举子控件仅得到 1 个 `MMUIRenderSubWindowHW`，**没有标准 Edit 控件**，`api` 必然返回"未找到 Edit 控件"（返回值含 `fallback: clipboard`）。正确做法是 `write <窗口> <文本> --focus X Y`：先点击输入框取得焦点，再自动降级为剪贴板粘贴。不要再对同一窗口反复尝试 API。
 - **登录优先用 Google**：遇到任何提供 "Continue with Google" 的登录页，一律先用鼠标点击该按钮走 Google 账号登录，不手动输入用户名密码。已实测此流程可完成 GitHub 登录（Google 账号已登录 Chrome 时，选择账号即可）。GitHub 登录可能触发设备验证（GitHub Mobile 或邮箱验证码），此步骤需用户本人完成，不可代劳。
-- **Windows 文件对话框多文件路径**：用 `api` 向"打开"对话框的文件名框写入多个路径时，必须用**单反斜杠**（`D:\dir\file`）。若经 bash 构造路径，双反斜杠（`D:\\dir`）会被 Windows 判为"文件名无效"。稳妥做法：用 Python `pathlib` 生成路径字符串后直接传给 `api_write`，不经过 shell 转义。路径间用空格分隔，每个路径用双引号包裹。已实测此方式一次选中 11 个文件上传成功。
+- **Windows 文件对话框多文件路径**：用 `api` 向"打开"对话框的文件名框写入多个路径时，必须用**单反斜杠**（`D:\\dir\\file`）。若经 bash 构造路径，双反斜杠（`D:\\\\dir`）会被 Windows 判为"文件名无效"。稳妥做法：用 Python `pathlib` 生成路径字符串后直接传给 `api_write`，不经过 shell 转义。路径间用空格分隔，每个路径用双引号包裹。已实测此方式一次选中 11 个文件上传成功。
 - **剪贴板粘贴（`paste`）**支持中文，但依赖目标窗口焦点，仅作为 API 不可用时的备选。
 - 验证写入结果用 `read`（`WM_GETTEXT`），比截图更可靠——截图时焦点可能被 WorkBuddy 抢走，导致画面不是目标窗口。
 
@@ -88,11 +101,11 @@ API 写入流程：枚举窗口找标题匹配 → 查找 Edit 子窗口 → `Se
 命令示例（`box` 均为屏幕绝对像素 `x0,y0,x1,y1`）：
 
 ```bash
-.venv/Scripts/python scripts/ui_detect.py window 微信
-.venv/Scripts/python scripts/ui_detect.py highlight shot.png 630,34,870,680
-.venv/Scripts/python scripts/ui_detect.py grid shot.png 660,110,1130,430 yellow
-.venv/Scripts/python scripts/ui_detect.py check shot.png 878,524,1438,634 yellow 15
-.venv/Scripts/python scripts/ui_detect.py wait 558,34,1454,682 --timeout 6
+.venv/Scripts/python ui_detect.py window 微信
+.venv/Scripts/python ui_detect.py highlight shot.png 630,34,870,680
+.venv/Scripts/python ui_detect.py grid shot.png 660,110,1130,430 --color yellow
+.venv/Scripts/python ui_detect.py check shot.png 878,524,1438,634 --color yellow --threshold 15
+.venv/Scripts/python ui_detect.py wait 558,34,1454,682 --timeout 6
 ```
 
 颜色阈值（`WECHAT_GREEN` / `EMOJI_YELLOW`）针对浅色主题、微信 4.x 标定；深色主题或其他应用需重新标定。
@@ -100,15 +113,15 @@ API 写入流程：枚举窗口找标题匹配 → 查找 Edit 子窗口 → `Se
 ### 基础工具
 
 ```bash
-.venv/Scripts/python scripts/desktop_automation.py scan <目录> [--ext .txt .log]
-.venv/Scripts/python scripts/desktop_automation.py screenshot <输出路径>
-.venv/Scripts/python scripts/desktop_automation.py clip-get
-.venv/Scripts/python scripts/desktop_automation.py clip-set "文本"
-.venv/Scripts/python scripts/desktop_automation.py sysinfo
-.venv/Scripts/python scripts/desktop_automation.py trash <文件...> --yes
+.venv/Scripts/python desktop_automation.py scan <目录> [--ext .txt .log] [--limit 500]
+.venv/Scripts/python desktop_automation.py screenshot <输出路径> [--region x,y,w,h] [--monitor 0]
+.venv/Scripts/python desktop_automation.py clip-get
+.venv/Scripts/python desktop_automation.py clip-set "文本"
+.venv/Scripts/python desktop_automation.py sysinfo
+.venv/Scripts/python desktop_automation.py trash <文件...> --yes [--allow-protected] [--dry-run]
 ```
 
-`scan` 为只读，输出路径、大小、修改时间。`trash` 需 `--yes` 显式确认，拒绝删除目录，单批不超过 10 项，文件进入回收站而非永久删除。
+`scan` 为只读、非递归（仅顶层文件），输出路径、大小、修改时间；stat 失败的文件记入 `skipped`。`trash` 需 `--yes` 显式确认，拒绝删除目录与符号链接，单批不超过 10 项，文件进入回收站而非永久删除；受保护目录下的文件须 `--allow-protected`；`--dry-run` 只预览不删除。
 
 ## GUI 程序意外退出的处理
 
@@ -121,7 +134,8 @@ API 写入流程：枚举窗口找标题匹配 → 查找 Edit 子窗口 → `Se
 .venv/Scripts/python -c "import subprocess; p=subprocess.Popen(['notepad.exe']); p.wait()"
 
 # 跨命令只读检查存活状态
-.venv/Scripts/python scripts/detached_launcher.py check notepad.exe
+.venv/Scripts/python detached_launcher.py check notepad.exe
+.venv/Scripts/python detached_launcher.py check --pid 1234
 ```
 
 ## 安全边界

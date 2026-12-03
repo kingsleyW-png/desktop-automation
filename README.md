@@ -10,6 +10,17 @@
 - **工具**：窗口枚举、控件文本读取、只读目录扫描、截图、剪贴板、系统信息、回收站安全删除
 - **进程**：解决 GUI 程序随命令行工具退出的问题，提供存活检查
 
+## Patch notes (2026-12-03)
+
+本次补丁（P0 修复，高层级清单；细节见 SKILL.md 与各脚本 docstring）：
+- `trash` 拒绝符号链接；受保护目录下的文件须 `--allow-protected`；删除前记录解析后的路径；新增 `--dry-run` 预览。
+- `scan` 的 stat 失败文件记入 `skipped`；扩展名自动补前导点；新增 `--limit`（默认 500）；明确为非递归。
+- `screenshot` 只接受 png/jpg/bmp 后缀；新增 `--region` / `--monitor`。
+- `sysinfo` 磁盘用量取主目录所在驱动器；剪贴板被锁/为空时返回 JSON 错误。
+- `mouse` 经 subprocess 转发到同目录的 `mouse_controller.py`，并传递其退出码。
+- `detached_launcher`：`DETACHED_PROCESS` 经实验证明无效（真正机制是宿主后台任务托管）；`launch` 校验可执行文件并轮询确认存活；`check` 新增 `--pid`。
+- `install.ps1`：无 `--force` 时不删除已有目标目录，带 `--force` 时先备份；复制全部文档；要求 Python >= 3.10。
+
 ## 安装
 
 ### Windows（PowerShell）
@@ -24,7 +35,7 @@
 2. 安装依赖：`pip install -r requirements.txt`
 3. 重启 WorkBuddy 或在会话中加载技能
 
-> 注意：仓库中 `.py` 脚本平铺在根目录，`install.ps1` 会把它们归入安装后的 `scripts/` 目录。若手动复制，请自行建立 `scripts/` 并移入 5 个 `.py`，以与 `SKILL.md` 中的命令路径一致。
+> 注意：仓库中 `.py` 脚本平铺在根目录，`install.ps1` 会把它们原样复制到安装目标的根目录（不再归入子目录），与 SKILL.md 中的命令路径一致。
 
 安装后，说"你来操作"即可触发技能，无需重复说明。
 
@@ -34,24 +45,24 @@
 
 ```powershell
 # 鼠标
-.venv/Scripts/python scripts/mouse_controller.py move 100 200
-.venv/Scripts/python scripts/mouse_controller.py click 100 200
+.venv/Scripts/python mouse_controller.py move 100 200
+.venv/Scripts/python mouse_controller.py click 100 200
 
 # 界面识别（禁止用截图视觉估算坐标直接点击）
-.venv/Scripts/python scripts/ui_detect.py window 微信
-.venv/Scripts/python scripts/ui_detect.py highlight shot.png 630,34,870,680
-.venv/Scripts/python scripts/ui_detect.py grid shot.png 660,110,1130,430 yellow
-.venv/Scripts/python scripts/ui_detect.py check shot.png 878,524,1438,634 yellow 15
+.venv/Scripts/python ui_detect.py window 微信
+.venv/Scripts/python ui_detect.py highlight shot.png 630,34,870,680
+.venv/Scripts/python ui_detect.py grid shot.png 660,110,1130,430 --color yellow
+.venv/Scripts/python ui_detect.py check shot.png 878,524,1438,634 --color yellow --threshold 15
 
 # 打字（默认优先 API 直写；自绘控件自动降级）
-.venv/Scripts/python scripts/keyboard_input.py api "记事本" "要输入的文字"
-.venv/Scripts/python scripts/keyboard_input.py write "微信" "晚上吃什么" --focus 1100 580
-.venv/Scripts/python scripts/keyboard_input.py read "记事本"
+.venv/Scripts/python keyboard_input.py api "记事本" "要输入的文字"
+.venv/Scripts/python keyboard_input.py write "微信" "晚上吃什么" --focus 1100 580
+.venv/Scripts/python keyboard_input.py read "记事本"
 
 # 只读扫描、截图、系统信息
-.venv/Scripts/python scripts/desktop_automation.py scan <目录>
-.venv/Scripts/python scripts/desktop_automation.py screenshot <路径>
-.venv/Scripts/python scripts/desktop_automation.py sysinfo
+.venv/Scripts/python desktop_automation.py scan <目录>
+.venv/Scripts/python desktop_automation.py screenshot <路径>
+.venv/Scripts/python desktop_automation.py sysinfo
 ```
 
 ## 安全约定
@@ -66,6 +77,8 @@
 ## 测试报告
 
 见 [TEST_REPORT.md](TEST_REPORT.md)：2026-12-03 微信 4.x 两次端到端实测、7 类错误识别问题分析与对应代码修正。
+
+新增单元测试见 `tests/test_precision.py`，可在 Linux 上运行（`python -m unittest discover -s tests -v`），Windows-only 的用例会跳过。
 
 ## 换电脑迁移
 

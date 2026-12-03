@@ -7,34 +7,52 @@
 4. 不对桌面/下载/文档/主目录做递归删除。
 
 用法：
-    python desktop_automation.py scan <目录> [--ext .txt .log]
-    python desktop_automation.py screenshot <输出路径>
+    python desktop_automation.py scan <目录> [--ext .txt .log] [--limit 500]
+    python desktop_automation.py screenshot <输出路径> [--region x,y,w,h] [--monitor 0]
     python desktop_automation.py clip-get
     python desktop_automation.py clip-set "文本"
     python desktop_automation.py sysinfo
-    python desktop_automation.py trash <文件1> <文件2> ... --yes
+    python desktop_automation.py trash <文件1> <文件2> ... --yes [--allow-protected] [--dry-run]
     python desktop_automation.py mouse position|size|move|click|doubleclick|rightclick|drag|scroll
 
 鼠标控制详见 mouse_controller.py，支持 --dry-run 预览与左上角 Failsafe 急停。
+
+2026-12-03 补丁说明（见 SKILL.md “Patch notes”）：
+- trash：拒绝符号链接；受保护目录下的文件须 --allow-protected；
+  删除前记录解析后的路径；--dry-run 只列出将要删除的项，不执行。
+- scan：stat 失败的文件记入 skipped；扩展名自动补前导点；
+  --limit（默认 500）；明确为非递归（仅顶层文件）。
+- screenshot：只接受 png/jpg/bmp 后缀；新增 --region / --monitor。
+- sysinfo：磁盘用量取 Path.home() 所在驱动器，不再写死 "/"。
+- clip-get/set：剪贴板被锁或为空时返回 JSON 错误对象。
+- mouse：经 subprocess 转发到同目录的 mouse_controller.py，
+  并原样传递其退出码，不再改写 sys.argv 后 import。
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import logging
+import subprocess
 import sys
 from pathlib import Path
 
 # Windows 回收站依赖 send2trash，缺失时降级为拒绝删除
 try:
     from send2trash import send2trash
+
     HAS_TRASH = True
 except ImportError:
     HAS_TRASH = False
 
 import psutil
 
+logger = logging.getLogger(__name__)
 
 MAX_BATCH = 10
+DEFAULT_SCAN_LIMIT = 500
+SCREENSHOT_SUFFIXES = {".png", ".jpg", ".bmp"}
 PROTECTED_DIRS = {
     Path.home() / "Desktop",
     Path.home() / "Downloads",
@@ -43,21 +61,54 @@ PROTECTED_DIRS = {
 }
 
 
-def scan_directory(target: str, exts: list[str] | None = None) -> dict:
-    """只读扫描目录，输出文件报告（路径、大小、修改时间），不执行任何改动。"""
+def _normalise_exts(exts: list[str] | None) -> list[str] | None:
+    """扩展名归一化：缺前导点时补点，一律小写（"txt" 与 ".TXT" 等价）。"""
+    if not exts:
+        return None
+    return [(e if e.startswith(".") else f".{e}").lower() for e in exts]
+
+
+def scan_directory(
+    target: str, exts: list[str] | None = None, limit: int = DEFAULT_SCAN_LIMIT
+) -> dict:
+    """只读扫描目录，输出文件报告（路径、大小、修改时间），不执行任何改动。
+
+    非递归：只扫描目标目录的顶层文件，不进入子目录。
+    stat() 失败的文件不使整个扫描失败，记入 ``skipped`` 并继续。
+    ``limit`` 限制返回的文件数（默认 500，按大小降序取前 N 项）。
+    """
+    if limit < 0:
+        return {"error": f"limit 不能为负数：{limit}"}
     path = Path(target).expanduser().resolve()
     if not path.exists():
         return {"error": f"路径不存在：{path}"}
     if not path.is_dir():
         return {"error": f"不是目录：{path}"}
 
-    files = []
-    for item in path.iterdir():
-        if not item.is_file():
+    wanted = _normalise_exts(exts)
+    files: list[dict] = []
+    skipped: list[dict] = []
+    try:
+        entries = list(path.iterdir())
+    except OSError as exc:
+        return {"error": f"无法读取目录：{path}（{exc}）"}
+    for item in entries:
+        try:
+            # 注意：Path.is_file() 只把“不存在”转为 False，权限错误等
+            # OSError 会直接抛出来，所以这里也要包住并记入 skipped。
+            if not item.is_file():
+                continue
+        except OSError as exc:
+            skipped.append({"path": str(item), "reason": str(exc)})
             continue
-        if exts and item.suffix.lower() not in [e.lower() for e in exts]:
+        if wanted and item.suffix.lower() not in wanted:
             continue
-        stat = item.stat()
+        try:
+            stat = item.stat()
+        except OSError as exc:
+            # 权限不足 / 文件在扫描中途消失等：跳过并报告，不中断扫描。
+            skipped.append({"path": str(item), "reason": str(exc)})
+            continue
         files.append(
             {
                 "path": str(item),
@@ -66,99 +117,252 @@ def scan_directory(target: str, exts: list[str] | None = None) -> dict:
             }
         )
     files.sort(key=lambda f: f["size_bytes"], reverse=True)
+    truncated = len(files) > limit
+    files = files[:limit]
     return {
         "target": str(path),
+        "recursive": False,
+        "limit": limit,
+        "truncated": truncated,
         "count": len(files),
         "total_bytes": sum(f["size_bytes"] for f in files),
         "files": files,
+        "skipped": skipped,
     }
 
 
-def take_screenshot(output: str) -> str:
-    """截取全屏并保存到指定路径。"""
+def parse_region(region) -> tuple[int, int, int, int]:
+    """解析截图区域：接受 "x,y,w,h" 字符串或 4 元组/列表。
+
+    要求 w > 0 且 h > 0，否则 raise ValueError。
+    """
+    if isinstance(region, str):
+        parts = [v.strip() for v in region.split(",")]
+    else:
+        parts = list(region)
+    try:
+        values = [int(v) for v in parts]
+    except (TypeError, ValueError):
+        raise ValueError("region 需为 x,y,w,h 四个整数") from None
+    if len(values) != 4:
+        raise ValueError("region 需为 x,y,w,h 四个整数")
+    x, y, w, h = values
+    if w <= 0 or h <= 0:
+        raise ValueError(f"region 宽高必须大于 0：{x},{y},{w},{h}")
+    return x, y, w, h
+
+
+def _monitor_count() -> int | None:
+    """尽力而为地返回显示器数量；无法确定时返回 None。
+
+    Windows 上用 EnumDisplayMonitors 计数；其他平台返回 None，
+    调用方此时只接受 monitor 0（主屏）。
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        count = [0]
+
+        def _cb(_hmon, _hdc, _rect, _data):
+            count[0] += 1
+            return 1
+
+        cb = ctypes.WINFUNCTYPE(
+            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p,
+        )(_cb)
+        ctypes.windll.user32.EnumDisplayMonitors(None, None, cb, 0)
+        return count[0] or None
+    except Exception:  # noqa: BLE001 - 计数失败时退回“未知”
+        return None
+
+
+def take_screenshot(
+    output: str,
+    region=None,
+    monitor: int | None = None,
+) -> str:
+    """截取全屏（或指定区域）并保存到指定路径。
+
+    只接受 .png / .jpg / .bmp 后缀，其他后缀直接报清晰错误。
+    ``region`` 为 "x,y,w,h" 或四元组；``monitor`` 为显示器索引，
+    pyautogui 本身没有 monitor 参数，本函数只做索引校验（越界即
+    报错），截图仍取主屏——属尽力而为（best-effort），见 docstring。
+    """
     import pyautogui
 
     out = Path(output).expanduser().resolve()
+    if out.suffix.lower() not in SCREENSHOT_SUFFIXES:
+        raise ValueError(
+            f"截图后缀不受支持：{out.suffix or '(无后缀）'}，"
+            f"仅支持 {', '.join(sorted(SCREENSHOT_SUFFIXES))}"
+        )
+    region_tuple = parse_region(region) if region is not None else None
+    if monitor is not None:
+        if monitor < 0:
+            raise ValueError(f"monitor 索引不能为负数：{monitor}")
+        count = _monitor_count()
+        if count is not None and monitor >= count:
+            raise ValueError(
+                f"monitor 索引越界：{monitor}，当前共 {count} 个显示器"
+            )
+        if count is None and monitor != 0:
+            raise ValueError(
+                "无法在此平台确认显示器数量，仅支持 monitor 0（主屏）"
+            )
     out.parent.mkdir(parents=True, exist_ok=True)
-    image = pyautogui.screenshot()
-    image.save(str(out))
+    try:
+        if region_tuple is not None:
+            image = pyautogui.screenshot(region=region_tuple)
+        else:
+            image = pyautogui.screenshot()
+        image.save(str(out))
+    except Exception as exc:  # noqa: BLE001 - 截图失败时给明确错误
+        raise RuntimeError(f"截图失败：{exc}") from exc
     return str(out)
 
 
-def clip_get() -> str:
-    """读取剪贴板文本（只读）。"""
+def clip_get() -> dict:
+    """读取剪贴板文本（只读）。
+
+    剪贴板为空返回 {"ok": False, "error": "clipboard empty"}；
+    被锁或其他异常返回 {"ok": False, "error": <原因>}。
+    """
     import pyperclip
 
-    return pyperclip.paste()
+    try:
+        text = pyperclip.paste()
+    except Exception as exc:  # noqa: BLE001 - 剪贴板被锁等
+        return {"ok": False, "error": f"无法读取剪贴板：{exc}"}
+    if text is None or text == "":
+        return {"ok": False, "error": "clipboard empty"}
+    return {"ok": True, "text": text}
 
 
-def clip_set(text: str) -> str:
-    """写入剪贴板文本。"""
+def clip_set(text: str) -> dict:
+    """写入剪贴板文本；被锁或其他异常返回 JSON 错误对象。"""
     import pyperclip
 
-    pyperclip.copy(text)
-    return f"已写入剪贴板（{len(text)} 字符）"
+    try:
+        pyperclip.copy(text)
+    except Exception as exc:  # noqa: BLE001 - 剪贴板被锁等
+        return {"ok": False, "error": f"无法写入剪贴板：{exc}"}
+    return {"ok": True, "message": f"已写入剪贴板（{len(text)} 字符）"}
 
 
 def system_info() -> dict:
-    """返回系统资源概览（只读）。"""
+    """返回系统资源概览（只读）。磁盘用量取主目录所在驱动器。"""
     mem = psutil.virtual_memory()
-    disk = psutil.disk_usage("/")
+    # Windows 上 Path.home().anchor 如 "C:\\"；Linux 上为 "/"。
+    # 原代码写死 "/"，在 Windows 上会报到错误的驱动器。
+    disk_path = Path.home().anchor or "/"
+    disk = psutil.disk_usage(disk_path)
     return {
         "cpu_percent": psutil.cpu_percent(interval=0.5),
         "memory_total_gb": round(mem.total / 1024**3, 2),
         "memory_used_percent": mem.percent,
+        "disk_path": disk_path,
         "disk_total_gb": round(disk.total / 1024**3, 2),
         "disk_used_percent": disk.percent,
     }
 
 
-def move_to_trash(paths: list[str], confirmed: bool) -> dict:
-    """将文件移入回收站，需显式确认，单批不超过 10 项。"""
-    if not HAS_TRASH:
+def move_to_trash(
+    paths: list[str],
+    confirmed: bool,
+    allow_protected: bool = False,
+    dry_run: bool = False,
+) -> dict:
+    """将文件移入回收站，需显式确认，单批不超过 10 项。
+
+    - 符号链接一律拒绝（不跟随链接删除其目标）。
+    - 受保护目录本身一律拒绝；其下的文件须 --allow-protected 才允许。
+    - 删除前用 logging 记录解析后的绝对路径。
+    - dry_run 只列出将要删除的项，不调用 send2trash、不需 --yes。
+    """
+    if not dry_run and not HAS_TRASH:
         return {"error": "未安装 send2trash，出于安全考虑拒绝永久删除"}
-    if not confirmed:
+    if not dry_run and not confirmed:
         return {"error": "删除操作需要 --yes 显式确认"}
     if len(paths) > MAX_BATCH:
         return {"error": f"单批最多 {MAX_BATCH} 项，当前 {len(paths)} 项"}
 
-    results = {"success": [], "failed": []}
+    results: dict = {
+        "dry_run": dry_run,
+        "allow_protected": allow_protected,
+        "success": [],
+        "failed": [],
+    }
+    would_trash: list[str] = []
     for raw in paths:
-        p = Path(raw).expanduser().resolve()
+        raw_path = Path(raw).expanduser()
+        # 符号链接必须在 resolve() 之前检查：resolve() 会跟随链接，
+        # 之后 is_symlink() 恒为 False，链接目标会被误删。
+        if raw_path.is_symlink():
+            results["failed"].append(
+                {"path": str(raw_path), "reason": "拒绝删除符号链接"}
+            )
+            continue
+        p = raw_path.resolve()
+        logger.info("准备移入回收站：%s", p)
         if not p.exists():
             results["failed"].append({"path": str(p), "reason": "不存在"})
+            continue
+        if p in PROTECTED_DIRS:
+            results["failed"].append(
+                {"path": str(p), "reason": "拒绝删除受保护目录"}
+            )
             continue
         if p.is_dir():
             results["failed"].append({"path": str(p), "reason": "拒绝删除目录"})
             continue
         if any(p.is_relative_to(protected) for protected in PROTECTED_DIRS):
-            # 个人目录文件允许逐个移入回收站，但不允许批量通配
-            pass
+            if not allow_protected:
+                results["failed"].append(
+                    {
+                        "path": str(p),
+                        "reason": "位于受保护目录，需 --allow-protected 显式确认",
+                    }
+                )
+                continue
+        if dry_run:
+            would_trash.append(str(p))
+            continue
         try:
             send2trash(str(p))
             results["success"].append(str(p))
         except Exception as exc:  # noqa: BLE001
             results["failed"].append({"path": str(p), "reason": str(exc)})
+    if dry_run:
+        results["would_trash"] = would_trash
     return results
 
 
 def print_report(data: dict) -> None:
     """以人类可读格式输出报告。"""
-    import json
-
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     parser = argparse.ArgumentParser(description="桌面自动化工具集")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_scan = sub.add_parser("scan", help="只读扫描目录")
+    p_scan = sub.add_parser("scan", help="只读扫描目录（非递归，仅顶层文件）")
     p_scan.add_argument("target")
-    p_scan.add_argument("--ext", nargs="*", default=None)
+    p_scan.add_argument("--ext", nargs="*", default=None,
+                        help="只列出这些扩展名（可省略前导点，如 txt）")
+    p_scan.add_argument("--limit", type=int, default=DEFAULT_SCAN_LIMIT,
+                        help=f"最多返回的文件数（默认 {DEFAULT_SCAN_LIMIT}）")
 
     p_shot = sub.add_parser("screenshot", help="截取全屏")
-    p_shot.add_argument("output")
+    p_shot.add_argument("output", help="输出路径，后缀仅支持 png/jpg/bmp")
+    p_shot.add_argument("--region", default=None,
+                        help='截图区域 "x,y,w,h"')
+    p_shot.add_argument("--monitor", type=int, default=None,
+                        help="显示器索引（尽力而为：仅做越界校验）")
 
     sub.add_parser("clip-get", help="读取剪贴板")
     p_clip = sub.add_parser("clip-set", help="写入剪贴板")
@@ -168,6 +372,10 @@ def main() -> None:
     p_trash = sub.add_parser("trash", help="文件移入回收站（需确认）")
     p_trash.add_argument("paths", nargs="+")
     p_trash.add_argument("--yes", action="store_true", help="显式确认删除")
+    p_trash.add_argument("--allow-protected", action="store_true",
+                         help="允许删除受保护目录（桌面/下载/文档/主目录）下的文件")
+    p_trash.add_argument("--dry-run", action="store_true",
+                         help="只列出将要删除的项，不实际删除（不需 --yes）")
 
     p_mouse = sub.add_parser("mouse", help="鼠标控制（转发至 mouse_controller）")
     p_mouse.add_argument("mouse_args", nargs=argparse.REMAINDER)
@@ -175,22 +383,35 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "scan":
-        print_report(scan_directory(args.target, args.ext))
+        print_report(scan_directory(args.target, args.ext, args.limit))
     elif args.command == "screenshot":
-        print(take_screenshot(args.output))
+        try:
+            print(take_screenshot(args.output, args.region, args.monitor))
+        except (ValueError, RuntimeError) as exc:
+            print_report({"ok": False, "error": str(exc)})
+            sys.exit(2)
     elif args.command == "clip-get":
-        print(clip_get())
+        print_report(clip_get())
     elif args.command == "clip-set":
-        print(clip_set(args.text))
+        print_report(clip_set(args.text))
     elif args.command == "sysinfo":
         print_report(system_info())
     elif args.command == "trash":
-        print_report(move_to_trash(args.paths, args.yes))
+        print_report(
+            move_to_trash(args.paths, args.yes, args.allow_protected,
+                          args.dry_run)
+        )
     elif args.command == "mouse":
-        import mouse_controller
-
-        sys.argv = ["mouse_controller"] + args.mouse_args
-        mouse_controller.main()
+        # 经 subprocess 转发到同目录的 mouse_controller.py，不改写
+        # sys.argv、不 import 对方模块；原样传递其退出码。
+        script = Path(__file__).resolve().parent / "mouse_controller.py"
+        if not script.exists():
+            print_report({"ok": False, "error": f"找不到 mouse_controller.py：{script}"})
+            sys.exit(1)
+        result = subprocess.run(
+            [sys.executable, str(script), *args.mouse_args]
+        )
+        sys.exit(result.returncode)
 
 
 if __name__ == "__main__":
