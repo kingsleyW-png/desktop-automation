@@ -130,6 +130,9 @@ This copies the skill into `~/.workbuddy/skills/desktop-automation/` and creates
 .venv/Scripts/python desktop_automation.py screenshot shot.png
 .venv/Scripts/python desktop_automation.py sysinfo
 .venv/Scripts/python desktop_automation.py doctor
+
+# 6. Composite chat send — one call: resolve + activate + type + read-back verify + click Send + verify sent
+.venv/Scripts/python desktop_automation.py send WeChat "hello" --profile fast
 ```
 
 ---
@@ -139,7 +142,9 @@ This copies the skill into `~/.workbuddy/skills/desktop-automation/` and creates
 Copy [config.example.json](config.example.json) to `config.json` next to the scripts to customize:
 
 - **`allowed_apps`**: non-empty allowlist of window title substrings (e.g. `["Chrome", "Notepad"]`); operations targeting windows outside the list are refused.
-- **`audit`**: `{"enabled": true, "path": null}` enables redacted JSONL action logging (default `~/.desktop-automation/audit.jsonl`).
+- **`audit`**: `{"enabled": true, "path": null}` enables redacted JSONL action logging (default `~/.desktop-automation/audit.jsonl`). Audit events record `duration_ms` per call.
+- **`profiles` / `default_profile`**: timing profiles for the composite send — `fast` (wait 3 s, activate 1 s, 20 ms polling), `balanced` (previous defaults), `safe` (balanced plus screenshot verification when a `verify_box` is given). Set per call with `--profile`; `default_profile` only picks the default.
+- **`cache`**: `{"enabled": true, "ttl_s": 30}` — resident in-process cache for the long-lived MCP server (window/Edit handles, DPI scale, UIA rects). CLI runs are fresh processes and do not share it.
 - **`protected_dirs` / `trash.batch_limit`**: customize protected paths and max batch size for `trash`.
 - **`colour_thresholds` / `verify_region.min_proportion`**: tune pixel detection for dark themes or other apps.
 
@@ -157,7 +162,8 @@ Copy [config.example.json](config.example.json) to `config.json` next to the scr
 
 ## Testing
 
-Unit tests live in `tests/` (`tests/test_precision.py` and `tests/test_public.py`) and run cleanly on both **Windows** and **Linux**:
+Unit tests live in `tests/` (`tests/test_precision.py`,
+`tests/test_public.py` and `tests/test_speed.py`) and run cleanly on both **Windows** and **Linux**:
 
 ```bash
 python -m unittest discover -s tests -v

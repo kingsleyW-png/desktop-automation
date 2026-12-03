@@ -5,6 +5,59 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-03
+
+Speed release: the composite send, resident caching, early-exit
+polling and per-step timings. No behaviour change to any existing
+tool; `balanced` is the previous behaviour.
+
+### Added
+
+- **Composite send (`send_message.py`, MCP `chat_send_message`, CLI
+  `desktop_automation.py send <window> <text>`)**: the whole chat-send
+  flow in one process / one MCP call — resolve window, activate, resolve
+  the input control once, type API-first with clipboard fallback, verify
+  the input by `WM_GETTEXT` read-back, click Send via a drift-guarded
+  UIA click (else verified mouse click at `--send-button`, else Enter
+  with `--send-via-enter`), then verify the message was sent. A failed
+  read-back or send verification aborts instead of sending blind.
+- **`fast` / `balanced` / `safe` profiles** (per-call `--profile` /
+  `profile` parameter, or `default_profile` in `config.json`): fast
+  shortens timeouts (wait 3 s, activate 1 s) and polls at 20 ms; safe
+  adds screenshot verification when a `verify_box` is supplied.
+- **Resident cache (`resident_cache.py`)**: the long-lived MCP server
+  caches window handles, Edit handles, DPI scales and UIA element
+  rects in-process (TTL 30 s, `cache.ttl_s`), invalidating on lookup
+  failure or window title / foreground change. CLI runs are fresh
+  processes and do not share the cache.
+- **Timing instrumentation**: every MCP result carries `timings_ms`
+  per step and `total_ms`; the JSONL audit log records `duration_ms`
+  per call.
+- **New MCP tool**: `chat_send_message` (25 MCP tools, up from 24);
+  `tools.json` also gains the CLI-only `send_message` entry.
+- **Tests**: `tests/test_speed.py` covers the composite flow with
+  mocked Windows dependencies, early-exit polling, profiles, the
+  resident cache, distance-scaled mouse moves, MCP dispatch and the
+  CLI on Linux.
+
+### Changed
+
+- **Early-exit polling**: window activation, clipboard verification
+  and `wait_for_change` poll at 20–50 ms and return as soon as the
+  condition holds (`wait_for_change` now samples every 0.2 s, was
+  0.5 s); timeouts remain as ceilings. `ui_activate` gains a
+  `poll_interval` parameter.
+- **Distance-scaled mouse moves**: transit time scales with distance
+  (short hops ≈ 0.05 s, capped at 0.2 s); the 2 px landing check and
+  retries are unchanged. `move` results now include `duration`.
+- **Verification preference**: the composite verifies input by text
+  read-back and the send by the input clearing; screenshot
+  verification is only a fallback where no text read-back exists
+  (self-drawn controls), and in the `safe` profile it is an extra
+  check on top of the read-back, never a replacement.
+- Version bumped to 0.4.0 (`pyproject.toml`, `mcp_server.py`,
+  `tools.json`).
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

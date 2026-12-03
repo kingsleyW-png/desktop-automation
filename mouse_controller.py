@@ -165,13 +165,33 @@ def _require_pair(x, y, action: str) -> None:
         )
 
 
+def move_duration_for_distance(distance_px: float,
+                               max_duration: float = 0.2) -> float:
+    """Mouse-move duration scaled by distance (speed, 0.4.0).
+
+    Short hops are fast (a 10 px nudge takes 0.05 s); long sweeps keep
+    the old 0.2 s ceiling so the pointer stays controllable. Landing
+    verification is unchanged — only the transit time shrinks, and a
+    failed landing still retries up to ``_MAX_ATTEMPTS`` times.
+    """
+    distance = max(0.0, float(distance_px))
+    if distance <= 0.0:
+        return 0.0
+    return round(min(float(max_duration), 0.05 + distance / 5000.0), 3)
+
+
 def _move_to_verified(x: int, y: int, dry_run: bool = False,
-                      duration: float = 0.2) -> dict:
+                      duration: float | None = None,
+                      max_duration: float = 0.2) -> dict:
     """移动到 (x, y) 并校验落点：每次移动后 sleep 0.05 再读位置，
     误差 ≤2px 即 landed，否则最多重试 3 次。
 
-    返回 {"expected", "actual", "landed", "error_px", "attempts"}。
-    dry_run 下不移动，attempts 为 0，landed 按当前实际位置如实计算。
+    ``duration`` is the pyautogui transit time; when omitted it is
+    scaled by the distance from the current position
+    (:func:`move_duration_for_distance`), so short moves no longer pay
+    the full 0.2 s. Returns {"expected", "actual", "landed",
+    "error_px", "attempts", "duration"}. dry_run 下不移动，attempts
+    为 0，landed 按当前实际位置如实计算。
     """
     expected = {"x": x, "y": y}
     if dry_run:
@@ -183,11 +203,14 @@ def _move_to_verified(x: int, y: int, dry_run: bool = False,
             "landed": err <= _LAND_TOLERANCE_PX,
             "error_px": err,
             "attempts": 0,
+            "duration": 0.0,
         }
     actual = position()
     err = _error_px(expected, actual)
     landed = err <= _LAND_TOLERANCE_PX
     attempts = 0
+    if duration is None:
+        duration = move_duration_for_distance(err, max_duration)
     for attempts in range(1, _MAX_ATTEMPTS + 1):
         pyautogui.moveTo(x, y, duration=duration)
         time.sleep(0.05)
@@ -202,6 +225,7 @@ def _move_to_verified(x: int, y: int, dry_run: bool = False,
         "landed": landed,
         "error_px": err,
         "attempts": attempts,
+        "duration": duration,
     }
 
 
@@ -215,9 +239,10 @@ def _click_once(button: str = "left") -> None:
 def move(x: float, y: float, dry_run: bool = False) -> dict:
     """移动鼠标到绝对坐标（虚拟屏幕坐标，负坐标合法）。"""
     x, y = _validate(x, y)
-    res = _move_to_verified(x, y, dry_run=dry_run, duration=0.2)
+    res = _move_to_verified(x, y, dry_run=dry_run)
     return _result("move", res["expected"], res["actual"], res["landed"],
-                   dry_run, attempts=res["attempts"], to=res["actual"])
+                   dry_run, attempts=res["attempts"], to=res["actual"],
+                   duration=res["duration"])
 
 
 def click(x: float | None = None, y: float | None = None,
@@ -238,7 +263,7 @@ def click(x: float | None = None, y: float | None = None,
         landed = _error_px(expected, actual) <= _LAND_TOLERANCE_PX
         return _result("click", expected, actual, landed, True, at=actual)
     if x is not None and y is not None:
-        _move_to_verified(x, y, duration=0.2)
+        _move_to_verified(x, y)
     time.sleep(_DWELL_SECONDS)
     _click_once(button="left")
     actual = position()
@@ -266,7 +291,7 @@ def doubleclick(x: float | None = None, y: float | None = None,
         return _result("doubleclick", expected, actual, landed, True,
                        interval=interval, at=actual)
     if x is not None and y is not None:
-        _move_to_verified(x, y, duration=0.2)
+        _move_to_verified(x, y)
     time.sleep(_DWELL_SECONDS)
     _click_once(button="left")
     time.sleep(interval)
@@ -291,7 +316,7 @@ def rightclick(x: float | None = None, y: float | None = None,
         landed = _error_px(expected, actual) <= _LAND_TOLERANCE_PX
         return _result("rightclick", expected, actual, landed, True, at=actual)
     if x is not None and y is not None:
-        _move_to_verified(x, y, duration=0.2)
+        _move_to_verified(x, y)
     time.sleep(_DWELL_SECONDS)
     _click_once(button="right")
     actual = position()
@@ -365,7 +390,7 @@ def scroll(clicks: int, x: float | None = None, y: float | None = None,
                        clicks=clicks, at=actual)
     landed = True
     if x is not None and y is not None:
-        res = _move_to_verified(x, y, duration=0.2)
+        res = _move_to_verified(x, y)
         landed = res["landed"]
     pyautogui.scroll(clicks)
     actual = position()

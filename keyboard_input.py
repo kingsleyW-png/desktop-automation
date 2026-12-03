@@ -501,8 +501,16 @@ def probe_window(keyword: str) -> list[dict]:
     return list_window_candidates(keyword)
 
 
-def _activate_window(hwnd: int, timeout: float = ACTIVATE_TIMEOUT_S) -> dict:
-    """恢复窗口并置前，轮询校验前台归属，超时未成功返回 ok=False。"""
+def _activate_window(hwnd: int, timeout: float = ACTIVATE_TIMEOUT_S,
+                     poll_interval: float = ACTIVATE_POLL_INTERVAL_S,
+                     settle: float = FOCUS_SETTLE_S) -> dict:
+    """恢复窗口并置前，轮询校验前台归属，超时未成功返回 ok=False。
+
+    Polls the foreground every *poll_interval* (default 0.1 s; the
+    composite send uses 0.02 s) and returns as soon as ownership
+    holds — *timeout* is a ceiling, not a fixed wait. Only the short
+    *settle* pause after success is unconditional.
+    """
     try:
         user32 = _require_user32()
     except RuntimeError as exc:
@@ -518,12 +526,12 @@ def _activate_window(hwnd: int, timeout: float = ACTIVATE_TIMEOUT_S) -> dict:
         while time.time() < deadline:
             fg = int(user32.GetForegroundWindow() or 0)
             if fg == int(hwnd):
-                time.sleep(FOCUS_SETTLE_S)
+                time.sleep(settle)
                 return {
                     "ok": True, "hwnd": int(hwnd), "foreground": fg,
                     "active": True, "set_foreground_returned": set_ok,
                 }
-            time.sleep(ACTIVATE_POLL_INTERVAL_S)
+            time.sleep(poll_interval)
     fg = int(user32.GetForegroundWindow() or 0)
     return {
         "ok": False, "hwnd": int(hwnd), "foreground": fg, "active": False,
@@ -706,12 +714,15 @@ def _restore_clipboard(saved: dict) -> tuple[bool, str | None]:
 
 
 def paste_text(text: str, restore: bool = True,
-               timeout: float = CLIPBOARD_POLL_TIMEOUT_S) -> dict:
+               timeout: float = CLIPBOARD_POLL_TIMEOUT_S,
+               poll_interval: float = CLIPBOARD_POLL_INTERVAL_S) -> dict:
     """写入剪贴板并 Ctrl+V 粘贴，支持中文，依赖目标窗口焦点。
 
     先保存用户剪贴板，写入后轮询校验剪贴板 == 目标文本（~2s），
     Ctrl+V 后在 finally 中恢复原剪贴板——即使中途失败也不静默丢失
-    用户原剪贴板内容。校验失败时不发送 Ctrl+V。
+    用户原剪贴板内容。校验失败时不发送 Ctrl+V。The clipboard check
+    polls every *poll_interval* (default 0.05 s) and returns as soon
+    as the clipboard holds the text; *timeout* is only a ceiling.
     """
     if pyperclip is None or pyautogui is None:
         return {"ok": False, "method": "clipboard", "chars": len(text),
@@ -730,10 +741,13 @@ def paste_text(text: str, restore: bool = True,
                     break
             except Exception:  # noqa: BLE001
                 pass
-            time.sleep(CLIPBOARD_POLL_INTERVAL_S)
+            time.sleep(poll_interval)
         result["clipboard_verified"] = verified
         if not verified:
-            result["error"] = "剪贴板写入后校验失败（2s 内未读到目标文本），未发送 Ctrl+V"
+            result["error"] = (
+                "剪贴板写入后校验失败（"
+                f"{timeout:g}s 内未读到目标文本），未发送 Ctrl+V"
+            )
             return result
         pyautogui.hotkey("ctrl", "v")
         time.sleep(PASTE_SETTLE_S)
@@ -751,13 +765,19 @@ def paste_text(text: str, restore: bool = True,
 
 
 def write_text(keyword: str, text: str, focus_point: tuple[int, int] | None = None,
-               append: bool = False) -> dict:
+               append: bool = False,
+               activate_timeout: float | None = None,
+               poll_interval: float | None = None,
+               clipboard_timeout: float | None = None) -> dict:
     """优先 API 直写；自绘控件无 Edit 时自动降级为剪贴板粘贴（解决 E1）。
 
     降级条件严格：只有窗口存在且 api_write 明确返回 fallback=="clipboard"
     时才走剪贴板，否则返回 {"ok": False, "error": ...}。粘贴前先激活目标
     窗口并校验前台归属，focus_point 点击只在激活成功后执行。
     发送前请用 ui_detect.verify_region 校验输入框内容，避免误发。
+    The optional timeouts let the composite send run the fast profile:
+    *activate_timeout* / *poll_interval* go to the activation poll and
+    *clipboard_timeout* to the paste verification poll.
     """
     attempt = api_write(keyword, text, append=append)
     if attempt.get("ok"):
@@ -771,7 +791,12 @@ def write_text(keyword: str, text: str, focus_point: tuple[int, int] | None = No
                 "error": (err or {}).get("error", "未找到窗口"),
                 "candidates": (err or {}).get("candidates"),
                 "detail": attempt}
-    activated = _activate_window(hwnd)
+    act_kwargs: dict = {}
+    if activate_timeout is not None:
+        act_kwargs["timeout"] = float(activate_timeout)
+    if poll_interval is not None:
+        act_kwargs["poll_interval"] = float(poll_interval)
+    activated = _activate_window(hwnd, **act_kwargs)
     if not activated.get("ok"):
         return {"ok": False, "method": "clipboard",
                 "error": "无法激活目标窗口，未粘贴", "activate": activated,
@@ -790,7 +815,12 @@ def write_text(keyword: str, text: str, focus_point: tuple[int, int] | None = No
             return {"ok": False, "method": "clipboard",
                     "error": "点击 focus_point 后前台窗口已变化，未粘贴",
                     "foreground": fg, "detail": attempt}
-    pasted = paste_text(text)
+    paste_kwargs: dict = {}
+    if clipboard_timeout is not None:
+        paste_kwargs["timeout"] = float(clipboard_timeout)
+    if poll_interval is not None:
+        paste_kwargs["poll_interval"] = float(poll_interval)
+    pasted = paste_text(text, **paste_kwargs)
     return {
         "ok": bool(pasted.get("ok")),
         "method": "clipboard",

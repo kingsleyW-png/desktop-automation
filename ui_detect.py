@@ -349,12 +349,16 @@ def windows(keyword: str | None = None) -> list[dict]:
 
 
 def activate(hwnd: int, settle: float = ACTIVATE_SETTLE_S,
-             timeout: float = ACTIVATE_TIMEOUT_S) -> dict:
+             timeout: float = ACTIVATE_TIMEOUT_S,
+             poll_interval: float = ACTIVATE_POLL_INTERVAL_S) -> dict:
     """恢复窗口并置前，同时校验前台归属（解决 E2、E6）。
 
     检查 SetForegroundWindow 返回值，timeout 秒内轮询
     GetForegroundWindow()==hwnd；超时未成功返回 ok=False，调用方不得继续点击。
     WorkBuddy 等宿主会反复抢占前台，因此每次点击前都应重新调用本函数。
+    Polls every *poll_interval* (default 0.1 s; the composite send
+    uses 0.02 s) and returns as soon as ownership holds — *timeout*
+    is a ceiling, not a fixed wait.
     """
     try:
         user32 = _require_user32()
@@ -372,7 +376,7 @@ def activate(hwnd: int, settle: float = ACTIVATE_SETTLE_S,
             fg = int(user32.GetForegroundWindow())
             if fg == int(hwnd):
                 break
-            time.sleep(ACTIVATE_POLL_INTERVAL_S)
+            time.sleep(poll_interval)
         if fg == int(hwnd):
             break
     active = fg == int(hwnd)
@@ -726,12 +730,15 @@ def _count_changed_pixels(base, cur) -> int:
     return sum(hist[DIFF_PIXEL_THRESHOLD + 1:])
 
 
-def wait_for_change(box, timeout: float = 6.0, interval: float = 0.5,
-                    baseline=None, min_changed: int | None = None) -> dict:
+def wait_for_change(box, timeout: float = 6.0, interval: float = 0.2,
+                    baseline=None, min_changed: int | None = None,
+                    persistence_s: float = PERSISTENCE_DELAY_S) -> dict:
     """等待画面变化，避免把渲染滞后误判为点击失败（解决 E3）。
 
-    变化像素须 > max(50, 0.1% 面积)，且 0.3s 后的二次采样仍超阈值才算
-    真变化（防单帧抖动/闪烁）。返回 changed_pixels（最后一次采样值）。
+    变化像素须 > max(50, 0.1% 面积)，且 persistence_s 秒后的二次采样仍超阈值才算
+    真变化（防单帧抖动/闪烁）。Samples every *interval* (default
+    0.2 s, was 0.5 s) and returns as soon as a persistent change is
+    seen; *timeout* is only a ceiling.返回 changed_pixels（最后一次采样值）。
     """
     _require_pil()
     try:
@@ -752,8 +759,8 @@ def wait_for_change(box, timeout: float = 6.0, interval: float = 0.5,
         cur = pyautogui.screenshot().crop(box_t).convert("RGB")
         last_changed = _count_changed_pixels(base, cur)
         if last_changed > min_changed:
-            # 持久性确认：0.3s 后二次采样仍超阈值才算真变化。
-            time.sleep(PERSISTENCE_DELAY_S)
+            # 持久性确认：persistence_s 后二次采样仍超阈值才算真变化。
+            time.sleep(persistence_s)
             cur2 = pyautogui.screenshot().crop(box_t).convert("RGB")
             confirmed = _count_changed_pixels(base, cur2)
             if confirmed > min_changed:
@@ -863,6 +870,11 @@ def main() -> None:
     p_act = sub.add_parser("activate", help="恢复并置前目标窗口，同时校验前台归属")
     p_act.add_argument("keyword", help="目标窗口标题关键字")
     p_act.add_argument("--timeout", type=float, default=ACTIVATE_TIMEOUT_S)
+    p_act.add_argument("--poll-interval", type=float,
+                       default=ACTIVATE_POLL_INTERVAL_S,
+                       help="seconds between foreground checks (default 0.1)")
+    p_act.add_argument("--settle", type=float, default=ACTIVATE_SETTLE_S,
+                       help="seconds to wait after foreground ownership holds")
 
     p_hl = sub.add_parser("highlight", help="检测列表高亮行")
     p_hl.add_argument("image")
@@ -893,7 +905,7 @@ def main() -> None:
     p_wait = sub.add_parser("wait", help="等待画面变化")
     p_wait.add_argument("box")
     p_wait.add_argument("--timeout", type=float, default=6.0)
-    p_wait.add_argument("--interval", type=float, default=0.5)
+    p_wait.add_argument("--interval", type=float, default=0.2)
     p_wait.add_argument("--min-changed", type=int, default=None,
                         help="变化像素下限（默认 max(50, 0.1% 面积)）")
 
@@ -906,7 +918,9 @@ def main() -> None:
         if err is not None or hwnd is None:
             out = {"ok": False, **(err or {"error": f"window not found: {args.keyword}"})}
         else:
-            out = activate(hwnd, timeout=args.timeout)
+            out = activate(hwnd, timeout=args.timeout,
+                           settle=args.settle,
+                           poll_interval=args.poll_interval)
     elif args.command == "highlight":
         color, _mode = _resolve_color(args.color, args.color_flag, "emoji")
         out = highlight_row(_load_image(args.image), args.box,

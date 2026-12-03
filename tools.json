@@ -656,6 +656,172 @@
       }
     },
     {
+      "cli": "python desktop_automation.py send <window> <text> [--profile fast|balanced|safe]",
+      "description": "Send a chat message in one process / one MCP call: resolve the window (resident-cached), activate it with early-exit polling, resolve the input control once, type API-first with clipboard fallback, verify the input by WM_GETTEXT read-back, click Send via a drift-guarded UIA click (else verified mouse click, else Enter when asked), then verify the message was sent. Returns per-step timings_ms and total_ms.",
+      "example": {
+        "cli": "python desktop_automation.py send WeChat \"hello\" --profile fast",
+        "result": {
+          "hwnd": 123456,
+          "input_verified": true,
+          "method": "api",
+          "ok": true,
+          "profile": "fast",
+          "send_method": "uia",
+          "sent_verified": true,
+          "total_ms": 412.3,
+          "verification": "text-readback",
+          "window": "WeChat"
+        }
+      },
+      "function": "send_message",
+      "mcp_exposed": true,
+      "module": "send_message",
+      "name": "chat_send_message",
+      "parameters": [
+        {
+          "description": "Window title keyword of the chat window (resolved unambiguously).",
+          "name": "window",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "description": "Message text to send. Supports Chinese.",
+          "name": "text",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "default": "balanced",
+          "description": "Timing profile: fast (wait 3s, activate 1s, 20ms polling, no screenshot verification), balanced (previous defaults), or safe (balanced plus screenshot verification when verify_box is given).",
+          "name": "profile",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": null,
+          "description": "Optional [x, y] Send-button coordinates for the verified mouse-click fallback, used when the UIA Send element is not found.",
+          "name": "send_button",
+          "required": false,
+          "type": "integer[]"
+        },
+        {
+          "default": "Send",
+          "description": "UIA name of the send button to click first (drift-guarded). Empty string disables the UIA attempt.",
+          "name": "send_element_name",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": false,
+          "description": "Fall back to pressing Enter to send when no send button can be clicked.",
+          "name": "send_via_enter",
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "default": null,
+          "description": "Chat-area box \"x0,y0,x1,y1\" used to verify the message arrived when no text read-back exists, and for screenshot verification in the safe profile.",
+          "name": "verify_box",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": false,
+          "description": "Append to the existing input text instead of replacing it (API path only).",
+          "name": "append",
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "returns": {
+        "note": "Returns {ok, ...}. A failed input read-back or send verification aborts the flow instead of sending blind; ok=false with error 'no send target' means no send_element_name / send_button / send_via_enter was usable.",
+        "shape": "{\"ok\": bool, \"window\": string, \"hwnd\": int, \"profile\": string, \"method\": \"api\"|\"clipboard\", \"send_method\": \"uia\"|\"mouse\"|\"enter\", \"input_verified\": bool|null, \"sent_verified\": bool|null, \"verification\": string, \"timings_ms\": {\"resolve_window\": number, \"activate\": number, \"resolve_input\": number, \"type\": number, \"verify_input\": number, \"click_send\": number, \"verify_sent\": number, \"total_ms\": number}, \"total_ms\": number, \"error\": string (on failure)}"
+      }
+    },
+    {
+      "cli": "python desktop_automation.py send <window> <text> [--profile fast|balanced|safe]",
+      "description": "Send a chat message in one process / one MCP call: resolve the window (resident-cached), activate it with early-exit polling, resolve the input control once, type API-first with clipboard fallback, verify the input by WM_GETTEXT read-back, click Send via a drift-guarded UIA click (else verified mouse click, else Enter when asked), then verify the message was sent. Returns per-step timings_ms and total_ms.",
+      "example": {
+        "cli": "python desktop_automation.py send WeChat \"hello\" --profile fast",
+        "result": {
+          "hwnd": 123456,
+          "input_verified": true,
+          "method": "api",
+          "ok": true,
+          "profile": "fast",
+          "send_method": "uia",
+          "sent_verified": true,
+          "total_ms": 412.3,
+          "verification": "text-readback",
+          "window": "WeChat"
+        }
+      },
+      "function": "send_message",
+      "mcp_exposed": false,
+      "module": "send_message",
+      "name": "send_message",
+      "parameters": [
+        {
+          "description": "Window title keyword of the chat window (resolved unambiguously).",
+          "name": "window",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "description": "Message text to send. Supports Chinese.",
+          "name": "text",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "default": "balanced",
+          "description": "Timing profile: fast (wait 3s, activate 1s, 20ms polling, no screenshot verification), balanced (previous defaults), or safe (balanced plus screenshot verification when verify_box is given).",
+          "name": "profile",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": null,
+          "description": "Optional [x, y] Send-button coordinates for the verified mouse-click fallback, used when the UIA Send element is not found.",
+          "name": "send_button",
+          "required": false,
+          "type": "integer[]"
+        },
+        {
+          "default": "Send",
+          "description": "UIA name of the send button to click first (drift-guarded). Empty string disables the UIA attempt.",
+          "name": "send_element_name",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": false,
+          "description": "Fall back to pressing Enter to send when no send button can be clicked.",
+          "name": "send_via_enter",
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "default": null,
+          "description": "Chat-area box \"x0,y0,x1,y1\" used to verify the message arrived when no text read-back exists, and for screenshot verification in the safe profile.",
+          "name": "verify_box",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": false,
+          "description": "Append to the existing input text instead of replacing it (API path only).",
+          "name": "append",
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "returns": {
+        "note": "Returns {ok, ...}. A failed input read-back or send verification aborts the flow instead of sending blind; ok=false with error 'no send target' means no send_element_name / send_button / send_via_enter was usable.",
+        "shape": "{\"ok\": bool, \"window\": string, \"hwnd\": int, \"profile\": string, \"method\": \"api\"|\"clipboard\", \"send_method\": \"uia\"|\"mouse\"|\"enter\", \"input_verified\": bool|null, \"sent_verified\": bool|null, \"verification\": string, \"timings_ms\": {\"resolve_window\": number, \"activate\": number, \"resolve_input\": number, \"type\": number, \"verify_input\": number, \"click_send\": number, \"verify_sent\": number, \"total_ms\": number}, \"total_ms\": number, \"error\": string (on failure)}"
+      }
+    },
+    {
       "cli": "python keyboard_input.py paste <text>",
       "description": "Paste text via the clipboard (Ctrl+V). Saves the user's clipboard first, verifies the clipboard holds the target text (up to ~2s), sends Ctrl+V, then restores the original clipboard even on failure. Depends on the target window holding focus.",
       "example": {
@@ -723,38 +889,8 @@
       }
     },
     {
-      "name": "keyboard_hotkey",
-      "module": "keyboard_input",
-      "function": "hotkey",
       "cli": "python keyboard_input.py hotkey <key...> [--window KEYWORD] [--dry-run]",
-      "mcp_exposed": true,
       "description": "Send a keyboard shortcut or special key (e.g. [\"ctrl\", \"l\"], [\"enter\"], [\"esc\"]). Blocks dangerous OS combos (Ctrl+Alt+Del, Win+L), enforces allowed_apps, and verifies foreground ownership when --window is given.",
-      "parameters": [
-        {
-          "name": "keys",
-          "type": "string[]",
-          "required": true,
-          "description": "Key sequence to press (e.g. [\"ctrl\", \"l\"] or [\"enter\"])."
-        },
-        {
-          "name": "window",
-          "type": "string",
-          "required": false,
-          "default": null,
-          "description": "Optional target window keyword; activates and verifies foreground first."
-        },
-        {
-          "name": "dry_run",
-          "type": "boolean",
-          "required": false,
-          "default": false,
-          "description": "Preview only without pressing keys."
-        }
-      ],
-      "returns": {
-        "note": "Returns {ok, ...}.",
-        "shape": "{\"ok\": bool, \"method\": \"hotkey\", \"keys\": [string, ...], \"window\": string|null, \"dry_run\": bool, \"error\": string (on failure)}"
-      },
       "example": {
         "cli": "python keyboard_input.py hotkey ctrl l --window Chrome --dry-run",
         "result": {
@@ -767,6 +903,36 @@
           "ok": true,
           "window": "Chrome"
         }
+      },
+      "function": "hotkey",
+      "mcp_exposed": true,
+      "module": "keyboard_input",
+      "name": "keyboard_hotkey",
+      "parameters": [
+        {
+          "description": "Key sequence to press (e.g. [\"ctrl\", \"l\"] or [\"enter\"]).",
+          "name": "keys",
+          "required": true,
+          "type": "string[]"
+        },
+        {
+          "default": null,
+          "description": "Optional target window keyword; activates and verifies foreground first.",
+          "name": "window",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": false,
+          "description": "Preview only without pressing keys.",
+          "name": "dry_run",
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "returns": {
+        "note": "Returns {ok, ...}.",
+        "shape": "{\"ok\": bool, \"method\": \"hotkey\", \"keys\": [string, ...], \"window\": string|null, \"dry_run\": bool, \"error\": string (on failure)}"
       }
     },
     {
@@ -814,31 +980,8 @@
       }
     },
     {
-      "name": "ui_activate",
-      "module": "ui_detect",
-      "function": "activate",
-      "cli": "python ui_detect.py activate <keyword> [--timeout SECONDS]",
-      "mcp_exposed": true,
+      "cli": "python ui_detect.py activate <keyword> [--timeout SECONDS] [--poll-interval SECONDS] [--settle SECONDS]",
       "description": "Restore and bring a target window to the foreground, polling until GetForegroundWindow matches. Enforces allowed_apps when configured.",
-      "parameters": [
-        {
-          "name": "keyword",
-          "type": "string",
-          "required": true,
-          "description": "Window title keyword (resolved unambiguously)."
-        },
-        {
-          "name": "timeout",
-          "type": "number",
-          "required": false,
-          "default": 2.0,
-          "description": "Maximum seconds to wait for foreground ownership."
-        }
-      ],
-      "returns": {
-        "note": "Returns {ok, ...}. active=false / ok=false means foreground ownership was not acquired.",
-        "shape": "{\"ok\": bool, \"hwnd\": int, \"foreground\": int, \"active\": bool, \"rect\": [x0, y0, x1, y1], \"client_rect\": [x0, y0, x1, y1]|null}"
-      },
       "example": {
         "cli": "python ui_detect.py activate Notepad",
         "result": {
@@ -852,6 +995,36 @@
             600
           ]
         }
+      },
+      "function": "activate",
+      "mcp_exposed": true,
+      "module": "ui_detect",
+      "name": "ui_activate",
+      "parameters": [
+        {
+          "description": "Window title keyword (resolved unambiguously).",
+          "name": "keyword",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "default": 2.0,
+          "description": "Maximum seconds to wait for foreground ownership.",
+          "name": "timeout",
+          "required": false,
+          "type": "number"
+        },
+        {
+          "default": 0.1,
+          "description": "Seconds between foreground-ownership checks (default 0.1; the composite send uses 0.02). Returns as soon as ownership holds; timeout is only a ceiling.",
+          "name": "poll_interval",
+          "required": false,
+          "type": "number"
+        }
+      ],
+      "returns": {
+        "note": "Returns {ok, ...}. active=false / ok=false means foreground ownership was not acquired.",
+        "shape": "{\"ok\": bool, \"hwnd\": int, \"foreground\": int, \"active\": bool, \"rect\": [x0, y0, x1, y1], \"client_rect\": [x0, y0, x1, y1]|null}"
       }
     },
     {
@@ -1042,7 +1215,7 @@
     },
     {
       "cli": "python ui_detect.py wait <box> [--timeout SECONDS] [--interval SECONDS] [--min-changed N]",
-      "description": "Wait until the screen content in a region changes (guards against rendering lag being mistaken for a failed click). A change counts only when changed pixels exceed the threshold and a second sample 0.3s later still exceeds it.",
+      "description": "Wait until the screen content in a region changes (guards against rendering lag being mistaken for a failed click). A change counts only when changed pixels exceed the threshold and a second sample 0.3s later still exceeds it. Polls every 0.2s and returns early on a persistent change.",
       "example": {
         "cli": "python ui_detect.py wait 558,34,1454,682 --timeout 6",
         "result": {
@@ -1071,8 +1244,8 @@
           "type": "number"
         },
         {
-          "default": 0.5,
-          "description": "Seconds between samples.",
+          "default": 0.2,
+          "description": "Seconds between samples (default 0.2). Returns as soon as a persistent change is seen; timeout is only a ceiling.",
           "name": "interval",
           "required": false,
           "type": "number"
@@ -1091,53 +1264,8 @@
       }
     },
     {
-      "name": "ui_snapshot",
-      "module": "uia_inspector",
-      "function": "snapshot",
       "cli": "python uia_inspector.py snapshot [--window KEYWORD] [--browser-dom] [--max-depth 12] [--max-elements 150] [--annotate out.png]",
-      "mcp_exposed": true,
       "description": "Capture a Windows UI Automation (UIA) semantic snapshot of visible interactive elements (buttons, inputs, links, tabs, list items). Set browser_dom=true to scope into Chrome/Edge RootWebArea web content without injecting browser scripts. Optionally saves a Set-of-Mark numbered screenshot via annotate.",
-      "parameters": [
-        {
-          "name": "window",
-          "type": "string",
-          "required": false,
-          "default": null,
-          "description": "Target window title keyword (default: current foreground window)."
-        },
-        {
-          "name": "browser_dom",
-          "type": "boolean",
-          "required": false,
-          "default": false,
-          "description": "Scope walk into browser RootWebArea / DocumentControl web content."
-        },
-        {
-          "name": "max_depth",
-          "type": "integer",
-          "required": false,
-          "default": 12,
-          "description": "Maximum UIA tree depth."
-        },
-        {
-          "name": "max_elements",
-          "type": "integer",
-          "required": false,
-          "default": 150,
-          "description": "Maximum number of interactive elements to collect."
-        },
-        {
-          "name": "annotate",
-          "type": "string",
-          "required": false,
-          "default": null,
-          "description": "Optional output path (.png/.jpg/.bmp) to save a numbered Set-of-Mark screenshot."
-        }
-      ],
-      "returns": {
-        "note": "Returns {ok, ...}. Requires optional uiautomation package on Windows.",
-        "shape": "{\"ok\": bool, \"window\": object, \"browser_dom\": bool, \"count\": int, \"truncated\": bool, \"elements\": [{\"id\", \"name\", \"control_type\", \"automation_id\", \"rect\", \"center\", \"enabled\", \"focused\"}], \"annotated_image\": string|null}"
-      },
       "example": {
         "cli": "python uia_inspector.py snapshot --window Chrome --browser-dom --annotate shot_som.png",
         "result": {
@@ -1148,84 +1276,56 @@
           "ok": true,
           "truncated": false
         }
-      }
-    },
-    {
-      "name": "ui_click_element",
-      "module": "uia_inspector",
-      "function": "click_element",
-      "cli": "python uia_inspector.py click [--window KEYWORD] (--id N | --name TEXT) [--control-type TYPE] [--exact] [--browser-dom] [--expected-rect x0,y0,x1,y1] [--max-drift 20] [--dry-run]",
+      },
+      "function": "snapshot",
       "mcp_exposed": true,
-      "description": "Discover-then-act UIA click with a Pre-Action Perception Guard: activates the target window, takes a fresh UIA snapshot, refuses ambiguous or disabled elements, aborts if the element centre drifted beyond max_drift_px from expected_rect, then clicks and verifies mouse landing.",
+      "module": "uia_inspector",
+      "name": "ui_snapshot",
       "parameters": [
         {
+          "default": null,
+          "description": "Target window title keyword (default: current foreground window).",
           "name": "window",
-          "type": "string",
           "required": false,
-          "default": null,
-          "description": "Target window title keyword (default: current foreground window)."
+          "type": "string"
         },
         {
-          "name": "element_id",
-          "type": "integer",
-          "required": false,
-          "default": null,
-          "description": "1-based element ID from ui_snapshot."
-        },
-        {
-          "name": "name",
-          "type": "string",
-          "required": false,
-          "default": null,
-          "description": "Element name to match (substring unless exact=true)."
-        },
-        {
-          "name": "control_type",
-          "type": "string",
-          "required": false,
-          "default": null,
-          "description": "Optional UIA control type filter (e.g. ButtonControl, EditControl)."
-        },
-        {
-          "name": "exact",
-          "type": "boolean",
-          "required": false,
           "default": false,
-          "description": "Require exact case-insensitive name match."
-        },
-        {
+          "description": "Scope walk into browser RootWebArea / DocumentControl web content.",
           "name": "browser_dom",
-          "type": "boolean",
           "required": false,
-          "default": false,
-          "description": "Search inside browser RootWebArea."
+          "type": "boolean"
         },
         {
-          "name": "expected_rect",
-          "type": "string",
+          "default": 12,
+          "description": "Maximum UIA tree depth.",
+          "name": "max_depth",
           "required": false,
+          "type": "integer"
+        },
+        {
+          "default": 150,
+          "description": "Maximum number of interactive elements to collect.",
+          "name": "max_elements",
+          "required": false,
+          "type": "integer"
+        },
+        {
           "default": null,
-          "description": "Expected \"x0,y0,x1,y1\" from an earlier snapshot for drift protection."
-        },
-        {
-          "name": "max_drift_px",
-          "type": "number",
+          "description": "Optional output path (.png/.jpg/.bmp) to save a numbered Set-of-Mark screenshot.",
+          "name": "annotate",
           "required": false,
-          "default": 20,
-          "description": "Maximum allowed centre drift in pixels before aborting."
-        },
-        {
-          "name": "dry_run",
-          "type": "boolean",
-          "required": false,
-          "default": false,
-          "description": "Preview only without activating or clicking."
+          "type": "string"
         }
       ],
       "returns": {
-        "note": "Returns {ok, ...}. Aborts with drift_detected=true when the live element moved beyond max_drift_px.",
-        "shape": "{\"ok\": bool, \"action\": \"ui_click_element\", \"dry_run\": bool, \"element\": object, \"drift_px\": number|null, \"click\": object}"
-      },
+        "note": "Returns {ok, ...}. Requires optional uiautomation package on Windows.",
+        "shape": "{\"ok\": bool, \"window\": object, \"browser_dom\": bool, \"count\": int, \"truncated\": bool, \"elements\": [{\"id\", \"name\", \"control_type\", \"automation_id\", \"rect\", \"center\", \"enabled\", \"focused\"}], \"annotated_image\": string|null}"
+      }
+    },
+    {
+      "cli": "python uia_inspector.py click [--window KEYWORD] (--id N | --name TEXT) [--control-type TYPE] [--exact] [--browser-dom] [--expected-rect x0,y0,x1,y1] [--max-drift 20] [--dry-run]",
+      "description": "Discover-then-act UIA click with a Pre-Action Perception Guard: activates the target window, takes a fresh UIA snapshot, refuses ambiguous or disabled elements, aborts if the element centre drifted beyond max_drift_px from expected_rect, then clicks and verifies mouse landing.",
       "example": {
         "cli": "python uia_inspector.py click --window Chrome --name \"Search\" --control-type EditControl --dry-run",
         "result": {
@@ -1233,6 +1333,79 @@
           "dry_run": true,
           "ok": true
         }
+      },
+      "function": "click_element",
+      "mcp_exposed": true,
+      "module": "uia_inspector",
+      "name": "ui_click_element",
+      "parameters": [
+        {
+          "default": null,
+          "description": "Target window title keyword (default: current foreground window).",
+          "name": "window",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": null,
+          "description": "1-based element ID from ui_snapshot.",
+          "name": "element_id",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "default": null,
+          "description": "Element name to match (substring unless exact=true).",
+          "name": "name",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": null,
+          "description": "Optional UIA control type filter (e.g. ButtonControl, EditControl).",
+          "name": "control_type",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": false,
+          "description": "Require exact case-insensitive name match.",
+          "name": "exact",
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "default": false,
+          "description": "Search inside browser RootWebArea.",
+          "name": "browser_dom",
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "default": null,
+          "description": "Expected \"x0,y0,x1,y1\" from an earlier snapshot for drift protection.",
+          "name": "expected_rect",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": 20,
+          "description": "Maximum allowed centre drift in pixels before aborting.",
+          "name": "max_drift_px",
+          "required": false,
+          "type": "number"
+        },
+        {
+          "default": false,
+          "description": "Preview only without activating or clicking.",
+          "name": "dry_run",
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "returns": {
+        "note": "Returns {ok, ...}. Aborts with drift_detected=true when the live element moved beyond max_drift_px.",
+        "shape": "{\"ok\": bool, \"action\": \"ui_click_element\", \"dry_run\": bool, \"element\": object, \"drift_px\": number|null, \"click\": object}"
       }
     },
     {
@@ -1461,9 +1634,9 @@
             "detached_launcher.py": true,
             "dpi_utils.py": true,
             "keyboard_input.py": true,
+            "mcp_server.py": true,
             "mouse_controller.py": true,
             "ui_detect.py": true,
-            "mcp_server.py": true,
             "uia_inspector.py": true
           }
         }
@@ -1642,5 +1815,5 @@
       }
     }
   ],
-  "version": "0.3.0"
+  "version": "0.4.0"
 }

@@ -29,9 +29,10 @@ import importlib
 import json
 import os
 import sys
+import time
 
 SERVER_NAME = "desktop-automation"
-SERVER_VERSION = "0.3.0"
+SERVER_VERSION = "0.4.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 _TOOLS_CACHE: list[dict] | None = None
@@ -139,6 +140,12 @@ def _fallback_tools() -> list[dict]:
               "append": boolean}, ["keyword", "text"]),
         tool("keyboard_read", "Read the text of a window's Edit control.",
              {"keyword": string}, ["keyword"]),
+        tool("chat_send_message", "Send a chat message in one call: resolve + activate + type + read-back verify + click Send + verify sent. Returns per-step timings_ms and total_ms.",
+             {"window": string, "text": string,
+              "profile": string, "send_button": {"type": "array", "items": {"type": "integer"}},
+              "send_element_name": string, "send_via_enter": boolean,
+              "verify_box": string, "append": boolean},
+             ["window", "text"]),
         tool("keyboard_hotkey", "Send a keyboard shortcut or special key (e.g. ['ctrl', 'l'] or ['enter']).",
              {"keys": {"type": "array", "items": {"type": "string"}},
               "window": string, "dry_run": boolean}, ["keys"]),
@@ -384,6 +391,41 @@ def handle_keyboard_hotkey(args: dict) -> dict:
     return result
 
 
+def _cached_resolve_window(keyword: str):
+    """Resolve *keyword* to (hwnd, error), via the resident cache.
+
+    The cache (resident_cache.py, TTL 30 s by default) only lives in
+    this long-lived server process. A cached handle is returned as-is;
+    the caller still verifies it (foreground ownership on activate).
+    A failed lookup invalidates the cached entry so the next call
+    re-resolves instead of retrying a dead handle.
+    """
+    try:
+        rc = _import("resident_cache")
+        cfg = _import("config")
+        ttl = float((cfg.get_config().get("cache") or {}).get("ttl_s", 30.0))
+        cache = rc.get_default_cache(ttl_s=ttl)
+    except Exception:  # noqa: BLE001 - no cache: resolve directly
+        cache = None
+    ki = _import("keyboard_input")
+    if cache is not None:
+        hwnd = cache.lookup_window(keyword)
+        if hwnd is not None:
+            return int(hwnd), None
+    hwnd, err = ki.resolve_window(keyword)
+    if err is not None or hwnd is None:
+        if cache is not None:
+            cache.invalidate_window(keyword)
+        return None, err
+    if cache is not None:
+        try:
+            title = ki._window_title(hwnd)
+        except Exception:  # noqa: BLE001
+            title = None
+        cache.cache_window(keyword, int(hwnd), title=title)
+    return int(hwnd), None
+
+
 def handle_ui_window(args: dict) -> dict:
     ud = _import("ui_detect")
     keyword = args.get("keyword")
@@ -394,9 +436,10 @@ def handle_ui_window(args: dict) -> dict:
 def handle_ui_activate(args: dict) -> dict:
     keyword = str(_require(args, "keyword"))
     timeout = args.get("timeout")
+    poll_interval = args.get("poll_interval")
     ki = _import("keyboard_input")
     ud = _import("ui_detect")
-    hwnd, err = ki.resolve_window(keyword)
+    hwnd, err = _cached_resolve_window(keyword)
     if err is not None or hwnd is None:
         return {"ok": False, **(err or {"error": f"window not found: {keyword}"})}
     try:
@@ -410,6 +453,8 @@ def handle_ui_activate(args: dict) -> dict:
     kwargs = {}
     if timeout is not None:
         kwargs["timeout"] = float(timeout)
+    if poll_interval is not None:
+        kwargs["poll_interval"] = float(poll_interval)
     result = ud.activate(hwnd, **kwargs)
     if not isinstance(result, dict):
         return _error(f"activate returned an unexpected value: {result!r}")
@@ -607,6 +652,30 @@ def handle_sysinfo(args: dict) -> dict:
     return {"ok": True, **result}
 
 
+def handle_chat_send_message(args: dict) -> dict:
+    """One-call composite chat send (see send_message.py)."""
+    window = str(_require(args, "window"))
+    text = str(_require(args, "text"))
+    send_button = args.get("send_button")
+    if send_button is not None:
+        if not isinstance(send_button, (list, tuple)) or len(send_button) != 2:
+            raise ValueError("send_button must be an [x, y] pair of integers")
+        send_button = (int(send_button[0]), int(send_button[1]))
+    sm = _import("send_message")
+    result = sm.send_message(
+        window, text,
+        profile=args.get("profile"),
+        send_button=send_button,
+        send_element_name=args.get("send_element_name", "Send"),
+        send_via_enter=_as_bool(args.get("send_via_enter")),
+        verify_box=args.get("verify_box"),
+        append=_as_bool(args.get("append")),
+    )
+    if not isinstance(result, dict):
+        return _error(f"send_message returned an unexpected value: {result!r}")
+    return result
+
+
 def handle_launcher_check(args: dict) -> dict:
     dl = _import("detached_launcher")
     name = args.get("name")
@@ -631,6 +700,7 @@ _HANDLERS = {
     "keyboard_write": handle_keyboard_write,
     "keyboard_read": handle_keyboard_read,
     "keyboard_hotkey": handle_keyboard_hotkey,
+    "chat_send_message": handle_chat_send_message,
     "ui_window": handle_ui_window,
     "ui_activate": handle_ui_activate,
     "ui_highlight": handle_ui_highlight,
@@ -694,15 +764,25 @@ def _handle_request(request: dict) -> dict | None:
         handler = _HANDLERS.get(name) if isinstance(name, str) else None
         if handler is None:
             return error(-32602, f"unknown tool: {name!r}")
+        started = time.monotonic()
         try:
             outcome = handler(arguments)
         except Exception as exc:  # noqa: BLE001 - never leak a traceback
             outcome = _error(f"{type(exc).__name__}: {exc}")
+        duration_ms = (time.monotonic() - started) * 1000.0
         if not isinstance(outcome, dict):
             outcome = _error(f"handler returned an unexpected value: {outcome!r}")
+        # Timing instrumentation: every MCP result carries how long the
+        # handler took. Composite results already carry per-step
+        # timings_ms; for the rest, total_ms is the handler wall time.
+        if "timings_ms" not in outcome:
+            outcome["timings_ms"] = {"total_ms": round(duration_ms, 1)}
+        if "total_ms" not in outcome:
+            outcome["total_ms"] = round(duration_ms, 1)
         try:
             cfg = _import("config")
-            cfg.record_audit_event(name, arguments, outcome)
+            cfg.record_audit_event(name, arguments, outcome,
+                                   duration_ms=duration_ms)
         except Exception:  # noqa: BLE001 - audit failure must never break tool call
             pass
         return result({

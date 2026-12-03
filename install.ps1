@@ -78,7 +78,9 @@ $ScriptFiles = @(
     "detached_launcher.py",
     "dpi_utils.py",
     "config.py",
-    "mcp_server.py"
+    "mcp_server.py",
+    "send_message.py",
+    "resident_cache.py"
 )
 foreach ($f in $ScriptFiles) {
     $src = Join-Path $SourceDir $f

@@ -1,6 +1,6 @@
 ---
 name: desktop-automation
-description: Use when operating a Windows desktop on the user's behalf — controlling the mouse (move, click, double-click, right-click, drag, scroll), typing text (API direct write, clipboard paste, simulated keystrokes), reading screen and mouse state, enumerating windows and reading control text, clipboard read/write, screenshots, read-only directory scans, system resource checks, safely moving files to the Recycle Bin, and launching GUI programs that must survive across commands. Load this skill when the user asks you to "operate my computer", "click this", "type this", "automate this click", "type text for me", "organize these files", "check running processes", or any local desktop-automation task.
+description: Use when operating a Windows desktop on the user's behalf — controlling the mouse (move, click, double-click, right-click, drag, scroll), typing text (API direct write, clipboard paste, simulated keystrokes), sending a chat message in one call (composite send with profiles and per-step timings), reading screen and mouse state, enumerating windows and reading control text, clipboard read/write, screenshots, read-only directory scans, system resource checks, safely moving files to the Recycle Bin, and launching GUI programs that must survive across commands. Load this skill when the user asks you to "operate my computer", "click this", "type this", "send this message", "automate this click", "type text for me", "organize these files", "check running processes", or any local desktop-automation task.
 ---
 
 # Desktop Automation
@@ -21,7 +21,9 @@ annotation, and drift-guarded clicks), `mouse_controller.py` (mouse),
 (programmatic pixel & window detection), `detached_launcher.py`
 (independent process launch and checks), `dpi_utils.py` (DPI /
 multi-monitor helpers), `config.py` (allowlist & audit log), and
-`mcp_server.py` (24-tool stdio MCP server).
+`mcp_server.py` (25-tool stdio MCP server), `send_message.py` (composite
+one-call chat send with per-step timings), and `resident_cache.py`
+(in-process TTL cache for the long-lived MCP server).
 
 ## Setup
 
@@ -135,10 +137,71 @@ rules (no screenshot-estimated clicks, reordered lists, popups as a
 single atomic process, render lag, pre-send verification) are in
 [references/ui-detection.md](references/ui-detection.md).
 
+## Composite send & speed profiles (0.4.0)
+
+Sending a chat message used to take 5–7 separate calls, each in its own
+process, re-resolving the same window and input handles and paying a
+full fixed sleep at every step. `send_message` does the whole flow in
+**one process / one MCP call**:
+
+```bash
+.venv/Scripts/python desktop_automation.py send WeChat "hello" --profile fast
+.venv/Scripts/python desktop_automation.py send WeChat "hello" --send-button 930 615 --verify-box 558,34,1454,682
+```
+
+MCP tool: `chat_send_message` (`window`, `text`, `profile`,
+`send_button`, `send_element_name`, `send_via_enter`, `verify_box`,
+`append`). Steps: resolve window (resident-cached) → activate with
+early-exit polling → resolve the input control **once** → type API-first
+(`WM_SETTEXT`, clipboard paste only as fallback) → verify the input by
+text read-back (`WM_GETTEXT`, never a screenshot) → click Send via a
+drift-guarded UIA click where available, else a verified mouse click at
+`--send-button`, else Enter when `--send-via-enter` is given → verify
+the message was sent (input cleared, or chat-area change). A failed
+read-back or a failed send verification aborts the flow instead of
+sending blind; a drifting Send button is never clicked at stale
+coordinates.
+
+**Profiles** (`fast` / `balanced` / `safe`, per-call `--profile` or
+`default_profile` in `config.json`; `balanced` is the default and
+matches the previous behaviour):
+
+| profile | wait timeout | activate timeout | poll interval | screenshot verification |
+| --- | --- | --- | --- | --- |
+| `fast` | 3 s | 1 s | 20 ms | skipped where a text read-back exists |
+| `balanced` | 6 s | 2 s | 50 ms | skipped where a text read-back exists |
+| `safe` | 6 s | 2 s | 50 ms | added when a `--verify-box` is supplied |
+
+Timeouts are ceilings, not fixed waits: activation, clipboard checks
+and change-waiting poll at 20–50 ms and return the moment the
+condition holds. Mouse moves scale their transit time by distance
+(short hops ≈ 0.05 s, long sweeps up to 0.2 s) while keeping the 2 px
+landing check and retries. Every composite result — and every MCP
+result — carries `timings_ms` per step and `total_ms`; the JSONL audit
+log records `duration_ms` per call when auditing is enabled.
+
+**Resident caching** (`resident_cache.py`, TTL 30 s by default, see
+`cache` in `config.json`) applies only to the long-lived MCP server:
+resolved window handles, Edit handles, DPI scales and UIA element
+rects are cached in-process. Each CLI run is a fresh process, so
+caching is a no-op there. A cached entry is dropped when a lookup that
+used it fails, when the cached window title no longer matches, or when
+the foreground changes; every cached handle is still verified by the
+action that uses it.
+
+**Verification preference**: text reads beat pixel checks. Input is
+verified by `WM_GETTEXT` read-back and the send by the input clearing
+(or chat-area text change). Screenshot verification (`ui_check` /
+`verify_region`) is only a fallback when a window has no standard Edit
+control (self-drawn Qt / Chromium / WeChat input) and no text
+read-back exists — in the `safe` profile it is an extra check on top
+of the read-back, never a replacement for it.
+
 ## Basic tools
 
 ```bash
 .venv/Scripts/python desktop_automation.py scan <directory> [--ext .txt .log] [--limit 500]
+.venv/Scripts/python desktop_automation.py send <window> <text> [--profile fast|balanced|safe] [--send-button X Y] [--send-via-enter]
 .venv/Scripts/python desktop_automation.py screenshot <output path> [--region x,y,w,h] [--monitor 0]
 .venv/Scripts/python desktop_automation.py clip-get
 .venv/Scripts/python desktop_automation.py clip-set "text"
@@ -201,7 +264,38 @@ WorkBuddy-specific notes; the rules above apply on any host.
 
 ## Patch notes (2026-12-03)
 
-Precision patch (P0 fixes; details in each script's docstring):
+### 0.4.0 — speed: composite send, resident caching, early-exit polling
+
+- **Composite send (`send_message.py`, MCP `chat_send_message`, CLI
+  `desktop_automation.py send`)**: one process / one MCP call does
+  resolve → activate → type → read-back verify → click Send → verify
+  sent, returning per-step `timings_ms` and `total_ms`. All previous
+  granular tools are untouched and still work.
+- **Profiles** (`fast` / `balanced` / `safe`, per-call parameter or
+  `default_profile` in `config.json`): fast shortens timeouts (wait
+  3 s, activate 1 s) and polls at 20 ms; safe adds screenshot
+  verification when a `verify_box` is supplied. Balanced is the
+  previous behaviour.
+- **Early-exit polling**: activation, clipboard verification and
+  change-waiting poll at 20–50 ms and return as soon as the condition
+  holds; `ui_detect.wait_for_change` now samples every 0.2 s (was
+  0.5 s). Timeouts are ceilings only — no safety verification was
+  removed, only dead waiting time.
+- **Distance-scaled mouse moves**: transit time scales with distance
+  (short hops ≈ 0.05 s, capped at 0.2 s); the 2 px landing check and
+  retries are unchanged.
+- **Resident cache (`resident_cache.py`)**: the long-lived MCP server
+  caches window handles, Edit handles, DPI scales and UIA rects for
+  30 s (configurable via `cache.ttl_s`), invalidating on lookup
+  failure or title/foreground change. CLI runs are fresh processes
+  and do not share the cache.
+- **Timing instrumentation**: every MCP result carries `timings_ms` /
+  `total_ms`, and the audit log records `duration_ms` per call.
+- **Text reads over pixel checks**: the composite verifies input by
+  `WM_GETTEXT` and the send by the input clearing; screenshots are
+  only a fallback where no text read-back exists.
+
+### Precision patch (P0 fixes; details in each script's docstring):
 - **Trash is stricter**: `trash` refuses symlinks; files under protected
   directories (Desktop / Downloads / Documents / home) need
   `--allow-protected`; the resolved path is logged before deletion; new

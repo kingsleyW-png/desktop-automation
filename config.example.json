@@ -1,11 +1,15 @@
 {
-  "_comment": "Example configuration for desktop-automation. Copy this file to config.json next to the scripts and edit the values. All sections are optional: missing sections fall back to defaults in config.py. Active sections: protected_dirs, trash.batch_limit, colour_thresholds, verify_region.min_proportion, allowed_apps, audit. Reserved for future use: require_confirm_actions, dpi.",
+  "_comment": "Example configuration for desktop-automation. Copy this file to config.json next to the scripts and edit the values. All sections are optional: missing sections fall back to defaults in config.py. Active sections: protected_dirs, trash.batch_limit, colour_thresholds, verify_region.min_proportion, allowed_apps, audit, profiles, default_profile, cache. Reserved for future use: require_confirm_actions, dpi.",
   "allowed_apps": [
     "WeChat"
   ],
   "audit": {
     "enabled": false,
     "path": null
+  },
+  "cache": {
+    "enabled": true,
+    "ttl_s": 30.0
   },
   "colour_thresholds": {
     "emoji_yellow": {
@@ -21,9 +25,39 @@
       "r_max": 100
     }
   },
+  "default_profile": "balanced",
   "dpi": {
     "aware": true,
     "default_scale": 1.0
+  },
+  "profiles": {
+    "balanced": {
+      "activate_settle_s": 0.35,
+      "activate_timeout_s": 2.0,
+      "clipboard_timeout_s": 2.0,
+      "mouse_duration_max_s": 0.2,
+      "poll_interval_s": 0.05,
+      "verify_screenshot": false,
+      "wait_timeout_s": 6.0
+    },
+    "fast": {
+      "activate_settle_s": 0.05,
+      "activate_timeout_s": 1.0,
+      "clipboard_timeout_s": 1.0,
+      "mouse_duration_max_s": 0.1,
+      "poll_interval_s": 0.02,
+      "verify_screenshot": false,
+      "wait_timeout_s": 3.0
+    },
+    "safe": {
+      "activate_settle_s": 0.35,
+      "activate_timeout_s": 2.0,
+      "clipboard_timeout_s": 2.0,
+      "mouse_duration_max_s": 0.2,
+      "poll_interval_s": 0.05,
+      "verify_screenshot": true,
+      "wait_timeout_s": 6.0
+    }
   },
   "protected_dirs": [
     "~/Desktop",

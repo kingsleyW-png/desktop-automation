@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "desktop-automation"
-version = "0.3.0"
-description = "Safety-first Windows desktop automation skill & MCP server for AI agents: UIA semantic grounding, Set-of-Mark annotation, mouse control, API-first keyboard input, pre-action perception guards, and audit logging."
+version = "0.4.0"
+description = "Safety-first Windows desktop automation skill & MCP server for AI agents: UIA semantic grounding, Set-of-Mark annotation, mouse control, API-first keyboard input, pre-action perception guards, audit logging, and a composite one-call chat send with per-step timings."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -37,6 +37,8 @@ py-modules = [
     "keyboard_input",
     "mcp_server",
     "mouse_controller",
+    "resident_cache",
+    "send_message",
     "ui_detect",
     "uia_inspector",
 ]

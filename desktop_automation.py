@@ -15,6 +15,9 @@
     python desktop_automation.py doctor
     python desktop_automation.py trash <file1> <file2> ... --yes [--allow-protected] [--dry-run]
     python desktop_automation.py mouse position|size|move|click|doubleclick|rightclick|drag|scroll
+    python desktop_automation.py send <window> <text> [--profile fast|balanced|safe]
+        # One-call chat send: resolve + activate + type + read-back verify
+        # + click Send + verify sent, with per-step timings (see send_message.py).
 
 鼠标控制详见 mouse_controller.py，支持 --dry-run 预览与左上角 Failsafe 急停。
 
@@ -81,6 +84,8 @@ EXPECTED_SCRIPTS = [
     "detached_launcher.py",
     "config.py",
     "mcp_server.py",
+    "send_message.py",
+    "resident_cache.py",
 ]
 MIN_PYTHON = (3, 10)
 
@@ -529,6 +534,36 @@ def main() -> None:
     p_mouse = sub.add_parser("mouse", help="鼠标控制（转发至 mouse_controller）")
     p_mouse.add_argument("mouse_args", nargs=argparse.REMAINDER)
 
+    p_send = sub.add_parser(
+        "send",
+        help="Send a chat message in one call (resolve + activate + type "
+             "+ read-back verify + click Send + verify sent)",
+    )
+    p_send.add_argument("window", help="Window title keyword, e.g. WeChat")
+    p_send.add_argument("text", help="Message text to send")
+    p_send.add_argument("--profile", choices=["fast", "balanced", "safe"],
+                        default=None,
+                        help="Timing profile (default: config default_profile, "
+                             "balanced when unset)")
+    p_send.add_argument("--send-button", nargs=2, type=int, default=None,
+                        metavar=("X", "Y"),
+                        help="Send-button coordinates for the mouse-click "
+                             "fallback (used when the UIA Send element is "
+                             "not found)")
+    p_send.add_argument("--send-element-name", default="Send",
+                        help="UIA name of the send button (default: Send; "
+                             "empty string disables the UIA attempt)")
+    p_send.add_argument("--send-via-enter", action="store_true",
+                        help="Fall back to pressing Enter to send when no "
+                             "send button can be clicked")
+    p_send.add_argument("--verify-box", default=None,
+                        help='Chat-area box "x0,y0,x1,y1" used to verify the '
+                             "message arrived when no text read-back exists, "
+                             "and for screenshot verification in the safe profile")
+    p_send.add_argument("--append", action="store_true",
+                        help="Append to the existing input text instead of "
+                             "replacing it (API path only)")
+
     args = parser.parse_args()
 
     if args.command == "scan":
@@ -556,6 +591,38 @@ def main() -> None:
             move_to_trash(args.paths, args.yes, args.allow_protected,
                           args.dry_run)
         )
+    elif args.command == "send":
+        try:
+            from send_message import send_message
+        except ImportError as exc:
+            print_report({"ok": False,
+                          "error": f"send_message.py could not be imported: {exc}"})
+            sys.exit(1)
+        result = send_message(
+            args.window, args.text,
+            profile=args.profile,
+            send_button=tuple(args.send_button)
+            if args.send_button is not None else None,
+            send_element_name=args.send_element_name or None,
+            send_via_enter=args.send_via_enter,
+            verify_box=args.verify_box,
+            append=args.append,
+        )
+        print_report(result)
+        if _load_config is not None:
+            try:
+                from config import record_audit_event
+
+                record_audit_event(
+                    "chat_send_message",
+                    {"window": args.window, "text": args.text},
+                    result,
+                    duration_ms=result.get("total_ms"),
+                )
+            except Exception:  # noqa: BLE001 - audit must never break send
+                pass
+        if not result.get("ok"):
+            sys.exit(2)
     elif args.command == "mouse":
         # 经 subprocess 转发到同目录的 mouse_controller.py，不改写
         # sys.argv、不 import 对方模块；原样传递其退出码。
