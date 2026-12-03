@@ -63,6 +63,8 @@ python -m venv .venv
 - **API 直接写入（`api`）**：通过 Windows `WM_SETTEXT` 直接写控件文本，不依赖窗口焦点，支持中文，稳定可靠。注意它会**整体替换**控件原有文本，而非追加。
 - **模拟按键（`keys`）在当前环境不可靠**：焦点竞争激烈时键盘事件会发给错误窗口（如 WorkBuddy 自身），实测写入目标记事本后文本为空。仅在必须触发按键事件（快捷键、游戏输入、不支持 WM_SETTEXT 的控件）时才使用，并先确认目标焦点。
 - **Chromium / 浏览器地址栏例外**：Chrome、Edge 等浏览器的地址栏是 Chromium 自绘控件，不是标准 Win32 Edit，`api` 写入会返回"未找到 Edit 控件"。此时改用剪贴板粘贴流程：`SetForegroundWindow` → 鼠标点击地址栏 → `Ctrl+A` → 剪贴板写 URL → `Ctrl+V` → `Enter`。已实测此流程可完成真实网页导航。
+- **登录优先用 Google**：遇到任何提供 "Continue with Google" 的登录页，一律先用鼠标点击该按钮走 Google 账号登录，不手动输入用户名密码。已实测此流程可完成 GitHub 登录（Google 账号已登录 Chrome 时，选择账号即可）。GitHub 登录可能触发设备验证（GitHub Mobile 或邮箱验证码），此步骤需用户本人完成，不可代劳。
+- **Windows 文件对话框多文件路径**：用 `api` 向"打开"对话框的文件名框写入多个路径时，必须用**单反斜杠**（`D:\dir\file`）。若经 bash 构造路径，双反斜杠（`D:\\dir`）会被 Windows 判为"文件名无效"。稳妥做法：用 Python `pathlib` 生成路径字符串后直接传给 `api_write`，不经过 shell 转义。路径间用空格分隔，每个路径用双引号包裹。已实测此方式一次选中 11 个文件上传成功。
 - **剪贴板粘贴（`paste`）**支持中文，但依赖目标窗口焦点，仅作为 API 不可用时的备选。
 - 验证写入结果用 `read`（`WM_GETTEXT`），比截图更可靠——截图时焦点可能被 WorkBuddy 抢走，导致画面不是目标窗口。
 
