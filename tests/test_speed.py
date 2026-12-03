@@ -447,7 +447,9 @@ class TestMcpChatSend(unittest.TestCase):
         names = [t["name"] for t in ms.list_tools()]
         self.assertIn("chat_send_message", names)
         self.assertIn("chat_send_message", ms._HANDLERS)
-        self.assertEqual(len(names), 25)
+        self.assertIn("wechat_send", names)
+        self.assertIn("wechat_send", ms._HANDLERS)
+        self.assertEqual(len(names), 26)
 
         fake_result = {"ok": True, "window": "WeChat", "method": "api",
                        "send_method": "uia", "input_verified": True,

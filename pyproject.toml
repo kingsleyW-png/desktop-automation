@@ -41,4 +41,5 @@ py-modules = [
     "send_message",
     "ui_detect",
     "uia_inspector",
+    "wechat_send",
 ]

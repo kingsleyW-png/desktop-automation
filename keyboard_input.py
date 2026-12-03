@@ -506,6 +506,7 @@ def _activate_window(hwnd: int, timeout: float = ACTIVATE_TIMEOUT_S,
                      settle: float = FOCUS_SETTLE_S) -> dict:
     """恢复窗口并置前，轮询校验前台归属，超时未成功返回 ok=False。
 
+    若被 Windows 前台锁拦截，自动重试 AttachThreadInput 与 Alt 解锁。
     Polls the foreground every *poll_interval* (default 0.1 s; the
     composite send uses 0.02 s) and returns as soon as ownership
     holds — *timeout* is a ceiling, not a fixed wait. Only the short
@@ -515,26 +516,49 @@ def _activate_window(hwnd: int, timeout: float = ACTIVATE_TIMEOUT_S,
         user32 = _require_user32()
     except RuntimeError as exc:
         return {"ok": False, "error": str(exc)}
-    deadline = time.time() + timeout
+    try:
+        from ui_detect import _force_foreground_attempt as _ud_force
+    except Exception:  # noqa: BLE001
+        _ud_force = None
+
+    target = int(hwnd)
+    deadline = time.time() + max(0.0, float(timeout))
+    poll = max(0.005, float(poll_interval))
     set_ok = False
-    fg = 0
-    while time.time() < deadline:
-        user32.ShowWindow(hwnd, SW_RESTORE)
-        user32.BringWindowToTop(hwnd)
-        if user32.SetForegroundWindow(hwnd):
-            set_ok = True
-        while time.time() < deadline:
-            fg = int(user32.GetForegroundWindow() or 0)
-            if fg == int(hwnd):
-                time.sleep(settle)
-                return {
-                    "ok": True, "hwnd": int(hwnd), "foreground": fg,
-                    "active": True, "set_foreground_returned": set_ok,
-                }
-            time.sleep(poll_interval)
     fg = int(user32.GetForegroundWindow() or 0)
+    if fg == target:
+        set_ok = True
+    attempt = 0
+    while fg != target:
+        if _ud_force is not None:
+            if _ud_force(user32, target, attempt):
+                set_ok = True
+        else:
+            user32.ShowWindow(target, SW_RESTORE)
+            user32.BringWindowToTop(target)
+            if user32.SetForegroundWindow(target):
+                set_ok = True
+        attempt += 1
+        step_deadline = min(deadline, time.time() + 0.2)
+        while True:
+            fg = int(user32.GetForegroundWindow() or 0)
+            if fg == target:
+                break
+            now = time.time()
+            if now >= step_deadline:
+                break
+            time.sleep(min(poll, max(0.0, step_deadline - now)))
+        if fg == target or time.time() >= deadline:
+            break
+    if fg == target:
+        if settle > 0:
+            time.sleep(settle)
+        return {
+            "ok": True, "hwnd": target, "foreground": fg,
+            "active": True, "set_foreground_returned": set_ok,
+        }
     return {
-        "ok": False, "hwnd": int(hwnd), "foreground": fg, "active": False,
+        "ok": False, "hwnd": target, "foreground": fg, "active": False,
         "set_foreground_returned": set_ok,
         "error": "激活超时：前台窗口不是目标窗口",
     }

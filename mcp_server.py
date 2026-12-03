@@ -676,6 +676,24 @@ def handle_chat_send_message(args: dict) -> dict:
     return result
 
 
+def handle_wechat_send(args: dict) -> dict:
+    """One-call WeChat PC contact search + send (see wechat_send.py)."""
+    contact = str(_require(args, "contact"))
+    text = str(_require(args, "text"))
+    ws = _import("wechat_send")
+    result = ws.wechat_send(
+        contact, text,
+        window=str(args.get("window") or "微信"),
+        profile=args.get("profile"),
+        send_via_enter=_as_bool(args.get("send_via_enter")),
+        clear_existing_input=True if "clear_existing_input" not in args else _as_bool(args.get("clear_existing_input")),
+        dry_run=_as_bool(args.get("dry_run")),
+    )
+    if not isinstance(result, dict):
+        return _error(f"wechat_send returned an unexpected value: {result!r}")
+    return result
+
+
 def handle_launcher_check(args: dict) -> dict:
     dl = _import("detached_launcher")
     name = args.get("name")
@@ -701,6 +719,7 @@ _HANDLERS = {
     "keyboard_read": handle_keyboard_read,
     "keyboard_hotkey": handle_keyboard_hotkey,
     "chat_send_message": handle_chat_send_message,
+    "wechat_send": handle_wechat_send,
     "ui_window": handle_ui_window,
     "ui_activate": handle_ui_activate,
     "ui_highlight": handle_ui_highlight,

@@ -739,6 +739,83 @@
       }
     },
     {
+      "cli": "python desktop_automation.py wechat-send <contact> <text> [--profile fast|balanced|safe] [--dry-run]",
+      "description": "One-call WeChat PC contact-search and send: activates WeChat (even when behind another window or minimized), switches to the Chat tab if needed, searches and opens the target contact via Ctrl+F, pastes the message (preserving clipboard), verifies non-empty input, clicks the programmatically detected Send button (or Enter), verifies the chat area updated, and restores the original mouse position. Returns per-step timings_ms and total_ms.",
+      "example": {
+        "cli": "python desktop_automation.py wechat-send Alice \"你好世界\" --profile fast",
+        "result": {
+          "contact": "Alice",
+          "dry_run": false,
+          "hwnd": 394490,
+          "input_verified": true,
+          "ok": true,
+          "profile": "fast",
+          "send_method": "mouse",
+          "sent_verified": true,
+          "switched_to_chat_tab": false,
+          "total_ms": 1420.5,
+          "window": "微信"
+        }
+      },
+      "function": "wechat_send",
+      "mcp_exposed": true,
+      "module": "wechat_send",
+      "name": "wechat_send",
+      "parameters": [
+        {
+          "description": "WeChat contact or group name to search and open via Ctrl+F.",
+          "name": "contact",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "description": "Message text to send. Supports Chinese.",
+          "name": "text",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "default": "微信",
+          "description": "WeChat window title keyword (default: 微信; automatically falls back to WeChat).",
+          "name": "window",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": "balanced",
+          "description": "Timing profile: fast, balanced (default), or safe.",
+          "name": "profile",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": false,
+          "description": "Press Enter to send instead of clicking the Send button.",
+          "name": "send_via_enter",
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "default": true,
+          "description": "Clear any existing draft in the input box (Ctrl+A + Backspace) before pasting.",
+          "name": "clear_existing_input",
+          "required": false,
+          "type": "boolean"
+        },
+        {
+          "default": false,
+          "description": "Open the contact and paste the message into the input box without clicking Send.",
+          "name": "dry_run",
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "returns": {
+        "note": "Returns {ok, ...}. Aborts before sending if the input box appears empty after pasting. Always restores the user's original mouse position.",
+        "shape": "{\"ok\": bool, \"dry_run\": bool, \"contact\": string, \"window\": string, \"hwnd\": int, \"profile\": string, \"switched_to_chat_tab\": bool, \"input_verified\": bool, \"sent_verified\": bool, \"send_method\": \"mouse\"|\"enter\"|null, \"timings_ms\": dict, \"total_ms\": number, \"error\": string (on failure)}"
+      }
+    },
+    {
       "cli": "python desktop_automation.py send <window> <text> [--profile fast|balanced|safe]",
       "description": "Send a chat message in one process / one MCP call: resolve the window (resident-cached), activate it with early-exit polling, resolve the input control once, type API-first with clipboard fallback, verify the input by WM_GETTEXT read-back, click Send via a drift-guarded UIA click (else verified mouse click, else Enter when asked), then verify the message was sent. Returns per-step timings_ms and total_ms.",
       "example": {

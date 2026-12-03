@@ -69,6 +69,37 @@ Run every command with `.venv/Scripts/python`.
    user complete 2FA / device verification themselves; never do it for them.
 7. **Deleting is Recycle Bin only, confirmed, small batches.** See
    "Safety boundaries" below.
+8. **Execute explicit instructions directly; skip redundant dry-runs.**
+   When the user specifies an exact target and action (e.g., an exact
+   contact name + message text) and a verified composite tool exists
+   (`wechat_send`, `chat_send_message`), call it directly (`dry_run=false`)
+   without prefacing it with `ui_window`, `dry_run=true`, or manual
+   screenshots. Do not pause to second-guess an exact match based on
+   circumstantial cues (empty local chat history, identical avatars, or
+   prior conversation topic). Stop to ask only when the target is missing,
+   ambiguous without an exact match, verification fails, or an unauthorized
+   high-risk action is involved.
+
+## Cross-app playbooks & continuous learning
+
+Before operating a desktop application, check `references/apps/` for a
+saved playbook and read [references/lessons.md](references/lessons.md) for
+learned workflow rules.
+
+- **Verified app playbooks**:
+  - WeChat PC (微信): [references/apps/wechat.md](references/apps/wechat.md)
+- **New app template**: [references/apps/_template.md](references/apps/_template.md)
+
+Whenever you operate a new application, hit a UI quirk (e.g., self-drawn
+Qt/Electron apps where `ui_snapshot` returns 0 elements), discover a faster
+shortcut/tool path, or receive a user correction:
+
+1. Create or update `references/apps/<app-slug>.md` using the template
+   (window title/class, UI framework, fastest verified MCP call/shortcuts,
+   reliable input method, and pitfalls).
+2. Merge general workflow rules or user preferences into
+   [references/lessons.md](references/lessons.md) without storing
+   credentials, tokens, or personal data.
 
 ## Mouse
 
@@ -151,7 +182,17 @@ full fixed sleep at every step. `send_message` does the whole flow in
 
 MCP tool: `chat_send_message` (`window`, `text`, `profile`,
 `send_button`, `send_element_name`, `send_via_enter`, `verify_box`,
-`append`). Steps: resolve window (resident-cached) → activate with
+`append`).
+
+For **WeChat PC**, prefer the dedicated one-call **`wechat_send`** MCP tool
+(CLI: `desktop_automation.py wechat-send <contact> <text> --profile fast`),
+which handles activating WeChat, switching back to the Chat tab if needed,
+searching and opening `<contact>` via `Ctrl+F`, clearing stale drafts,
+pasting `<text>`, verifying non-empty input, clicking the programmatically
+detected Send button, verifying chat-area delivery, and restoring the mouse
+cursor — all in **one single MCP call** (supports `dry_run=true`).
+
+Steps for generic `chat_send_message`: resolve window (resident-cached) → activate with
 early-exit polling → resolve the input control **once** → type API-first
 (`WM_SETTEXT`, clipboard paste only as fallback) → verify the input by
 text read-back (`WM_GETTEXT`, never a screenshot) → click Send via a

@@ -86,6 +86,7 @@ EXPECTED_SCRIPTS = [
     "mcp_server.py",
     "send_message.py",
     "resident_cache.py",
+    "wechat_send.py",
 ]
 MIN_PYTHON = (3, 10)
 
@@ -564,6 +565,25 @@ def main() -> None:
                         help="Append to the existing input text instead of "
                              "replacing it (API path only)")
 
+    p_ws = sub.add_parser(
+        "wechat-send",
+        help="One-call WeChat PC contact search + send "
+             "(activate + chat tab + Ctrl+F contact + type + verify + Send)",
+    )
+    p_ws.add_argument("contact", help="WeChat contact / group name to search")
+    p_ws.add_argument("text", help="Message text to send")
+    p_ws.add_argument("--window", default="微信",
+                      help="WeChat window title keyword (default: 微信)")
+    p_ws.add_argument("--profile", choices=["fast", "balanced", "safe"],
+                      default=None,
+                      help="Timing profile (default: balanced)")
+    p_ws.add_argument("--send-via-enter", action="store_true",
+                      help="Press Enter to send instead of clicking the Send button")
+    p_ws.add_argument("--keep-existing-input", action="store_true",
+                      help="Do not clear existing draft text before pasting")
+    p_ws.add_argument("--dry-run", action="store_true",
+                      help="Open the contact and paste the message without clicking Send")
+
     args = parser.parse_args()
 
     if args.command == "scan":
@@ -620,6 +640,36 @@ def main() -> None:
                     duration_ms=result.get("total_ms"),
                 )
             except Exception:  # noqa: BLE001 - audit must never break send
+                pass
+        if not result.get("ok"):
+            sys.exit(2)
+    elif args.command == "wechat-send":
+        try:
+            from wechat_send import wechat_send
+        except ImportError as exc:
+            print_report({"ok": False,
+                          "error": f"wechat_send.py could not be imported: {exc}"})
+            sys.exit(1)
+        result = wechat_send(
+            args.contact, args.text,
+            window=args.window,
+            profile=args.profile,
+            send_via_enter=args.send_via_enter,
+            clear_existing_input=not args.keep_existing_input,
+            dry_run=args.dry_run,
+        )
+        print_report(result)
+        if _load_config is not None:
+            try:
+                from config import record_audit_event
+
+                record_audit_event(
+                    "wechat_send",
+                    {"contact": args.contact, "text": args.text, "dry_run": args.dry_run},
+                    result,
+                    duration_ms=result.get("total_ms"),
+                )
+            except Exception:  # noqa: BLE001
                 pass
         if not result.get("ok"):
             sys.exit(2)

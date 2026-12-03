@@ -311,11 +311,11 @@ class TestSiblingArtifacts(unittest.TestCase):
             t["name"] for t in manifest["tools"] if t.get("mcp_exposed")
         ]
         self.assertEqual([t["name"] for t in tools], expected)
-        self.assertEqual(len(expected), 25)
+        self.assertEqual(len(expected), 26)
         for required_tool in (
             "ui_check", "ui_snapshot", "ui_click_element", "ui_activate",
             "ui_wait", "keyboard_hotkey", "mouse_doubleclick", "mouse_rightclick",
-            "chat_send_message",
+            "chat_send_message", "wechat_send",
         ):
             self.assertIn(required_tool, expected)
         # Every exposed tool must have a registered handler.

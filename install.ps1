@@ -80,7 +80,8 @@ $ScriptFiles = @(
     "config.py",
     "mcp_server.py",
     "send_message.py",
-    "resident_cache.py"
+    "resident_cache.py",
+    "wechat_send.py"
 )
 foreach ($f in $ScriptFiles) {
     $src = Join-Path $SourceDir $f

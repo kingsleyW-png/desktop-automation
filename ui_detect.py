@@ -166,7 +166,11 @@ try:
 except AttributeError:
     u = None  # type: ignore[assignment]
 
+SW_SHOW = 5
 SW_RESTORE = 9
+VK_MENU = 0x12
+KEYEVENTF_KEYUP = 0x0002
+ASFW_ANY = 0xFFFFFFFF
 
 # --- 魔法数字收敛（来源见各注释）-------------------------------------------
 # Colour thresholds calibrated for a light theme, WeChat 4.x;
@@ -246,11 +250,20 @@ if u is not None:
     u.ClientToScreen.restype = wintypes.BOOL
     u.IsWindowVisible.argtypes = [wintypes.HWND]
     u.IsWindowVisible.restype = wintypes.BOOL
+    u.IsIconic.argtypes = [wintypes.HWND]
+    u.IsIconic.restype = wintypes.BOOL
     u.GetForegroundWindow.restype = wintypes.HWND
     u.SetForegroundWindow.argtypes = [wintypes.HWND]
     u.SetForegroundWindow.restype = wintypes.BOOL
     u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     u.BringWindowToTop.argtypes = [wintypes.HWND]
+    u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    u.GetWindowThreadProcessId.restype = wintypes.DWORD
+    u.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    u.AttachThreadInput.restype = wintypes.BOOL
+    u.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+    u.AllowSetForegroundWindow.restype = wintypes.BOOL
+    u.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
 
 
 def _require_user32():
@@ -348,13 +361,98 @@ def windows(keyword: str | None = None) -> list[dict]:
     return found
 
 
+def _safe_foreground_hwnd(user32) -> int:
+    """Safely read GetForegroundWindow() as int (0 when Windows returns NULL/None)."""
+    try:
+        return int(user32.GetForegroundWindow() or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _show_window_preserving_state(user32, hwnd: int) -> None:
+    """Restore if minimized/hidden; otherwise SW_SHOW so maximized windows stay maximized."""
+    try:
+        is_iconic = bool(user32.IsIconic(hwnd))
+    except Exception:  # noqa: BLE001
+        is_iconic = False
+    try:
+        is_visible = bool(user32.IsWindowVisible(hwnd))
+    except Exception:  # noqa: BLE001
+        is_visible = True
+    cmd = SW_RESTORE if (is_iconic or not is_visible) else SW_SHOW
+    user32.ShowWindow(hwnd, cmd)
+
+
+def _force_foreground_attempt(user32, hwnd: int, attempt: int) -> bool:
+    """Bring *hwnd* to foreground, escalating past Windows foreground lock on retry.
+
+    Attempt 0: standard ShowWindow + BringWindowToTop + SetForegroundWindow.
+    Attempt 1+: AttachThreadInput to current foreground/target threads +
+    AllowSetForegroundWindow; if still blocked, send a benign Alt key tap
+    (VK_MENU down+up) before SetForegroundWindow.
+    """
+    _show_window_preserving_state(user32, hwnd)
+    if attempt == 0:
+        user32.BringWindowToTop(hwnd)
+        return bool(user32.SetForegroundWindow(hwnd))
+
+    set_ok = False
+    attached: list[tuple[int, int]] = []
+    try:
+        try:
+            user32.AllowSetForegroundWindow(ASFW_ANY)
+        except Exception:  # noqa: BLE001
+            pass
+        cur_tid = 0
+        try:
+            cur_tid = int(ctypes.windll.kernel32.GetCurrentThreadId() or 0)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            cur_tid = 0
+        fg_hwnd = _safe_foreground_hwnd(user32)
+        fg_tid = 0
+        tgt_tid = 0
+        try:
+            if fg_hwnd:
+                fg_tid = int(user32.GetWindowThreadProcessId(fg_hwnd, None) or 0)
+            tgt_tid = int(user32.GetWindowThreadProcessId(hwnd, None) or 0)
+        except Exception:  # noqa: BLE001
+            pass
+        if cur_tid:
+            for other_tid in (fg_tid, tgt_tid):
+                if other_tid and other_tid != cur_tid and (cur_tid, other_tid) not in attached:
+                    try:
+                        if user32.AttachThreadInput(cur_tid, other_tid, True):
+                            attached.append((cur_tid, other_tid))
+                    except Exception:  # noqa: BLE001
+                        pass
+        if attempt >= 2:
+            # Benign Alt press+release unlocks Windows ForegroundLockTimeout
+            # for background automation processes (MCP servers).
+            try:
+                user32.keybd_event(VK_MENU, 0, 0, 0)
+                user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+            except Exception:  # noqa: BLE001
+                pass
+        _show_window_preserving_state(user32, hwnd)
+        user32.BringWindowToTop(hwnd)
+        set_ok = bool(user32.SetForegroundWindow(hwnd))
+    finally:
+        for cur_tid, other_tid in reversed(attached):
+            try:
+                user32.AttachThreadInput(cur_tid, other_tid, False)
+            except Exception:  # noqa: BLE001
+                pass
+    return set_ok
+
+
 def activate(hwnd: int, settle: float = ACTIVATE_SETTLE_S,
              timeout: float = ACTIVATE_TIMEOUT_S,
              poll_interval: float = ACTIVATE_POLL_INTERVAL_S) -> dict:
     """恢复窗口并置前，同时校验前台归属（解决 E2、E6）。
 
     检查 SetForegroundWindow 返回值，timeout 秒内轮询
-    GetForegroundWindow()==hwnd；超时未成功返回 ok=False，调用方不得继续点击。
+    GetForegroundWindow()==hwnd；若被 Windows 前台锁拦截，自动通过
+    AttachThreadInput 与 Alt 解锁重试；超时未成功返回 ok=False，调用方不得继续点击。
     WorkBuddy 等宿主会反复抢占前台，因此每次点击前都应重新调用本函数。
     Polls every *poll_interval* (default 0.1 s; the composite send
     uses 0.02 s) and returns as soon as ownership holds — *timeout*
@@ -364,32 +462,40 @@ def activate(hwnd: int, settle: float = ACTIVATE_SETTLE_S,
         user32 = _require_user32()
     except RuntimeError as exc:
         return {"ok": False, "hwnd": int(hwnd), "error": str(exc)}
-    deadline = time.time() + timeout
+    target = int(hwnd)
+    deadline = time.time() + max(0.0, float(timeout))
+    poll = max(0.005, float(poll_interval))
     set_ok = False
-    fg = 0
-    while time.time() < deadline:
-        user32.ShowWindow(hwnd, SW_RESTORE)
-        user32.BringWindowToTop(hwnd)
-        if user32.SetForegroundWindow(hwnd):
+    fg = _safe_foreground_hwnd(user32)
+    if fg == target:
+        set_ok = True
+    attempt = 0
+    while fg != target:
+        if _force_foreground_attempt(user32, target, attempt):
             set_ok = True
-        while time.time() < deadline:
-            fg = int(user32.GetForegroundWindow())
-            if fg == int(hwnd):
+        attempt += 1
+        step_deadline = min(deadline, time.time() + 0.2)
+        while True:
+            fg = _safe_foreground_hwnd(user32)
+            if fg == target:
                 break
-            time.sleep(poll_interval)
-        if fg == int(hwnd):
+            now = time.time()
+            if now >= step_deadline:
+                break
+            time.sleep(min(poll, max(0.0, step_deadline - now)))
+        if fg == target or time.time() >= deadline:
             break
-    active = fg == int(hwnd)
-    if active:
+    active = fg == target
+    if active and settle > 0:
         time.sleep(settle)
     return {
         "ok": active,
-        "hwnd": int(hwnd),
+        "hwnd": target,
         "foreground": int(fg),
         "active": active,
         "set_foreground_returned": set_ok,
-        "rect": _rect(hwnd),
-        "client_rect": _client_rect(hwnd),
+        "rect": _rect(target),
+        "client_rect": _client_rect(target),
         "hint": "每次点击前重新调用；active=False 时不要继续点击",
         **({} if active else {"error": "激活超时：前台窗口不是目标窗口"}),
     }
