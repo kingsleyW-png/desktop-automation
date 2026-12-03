@@ -1,5 +1,9 @@
 # desktop-automation skill 安装脚本
 # 用法：在 PowerShell 中运行 ./install.ps1
+#
+# 仓库结构说明：GitHub 仓库中的 .py 脚本平铺在根目录，
+# 而 SKILL.md 与本地技能使用 scripts/ 子目录。安装时统一归入 scripts/，
+# 保证安装后的目录结构与技能文档中的命令一致（含新增的 ui_detect.py）。
 
 $ErrorActionPreference = "Stop"
 $SkillName = "desktop-automation"
@@ -14,8 +18,24 @@ if (Test-Path $TargetDir) {
 }
 
 New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $TargetDir "scripts") -Force | Out-Null
 Copy-Item -Path (Join-Path $SourceDir "SKILL.md") -Destination $TargetDir
-Copy-Item -Path (Join-Path $SourceDir "scripts") -Destination $TargetDir -Recurse
+
+# 仓库根目录平铺的脚本 -> 安装后的 scripts\
+$ScriptFiles = @(
+    "desktop_automation.py",
+    "mouse_controller.py",
+    "keyboard_input.py",
+    "ui_detect.py",
+    "detached_launcher.py"
+)
+foreach ($f in $ScriptFiles) {
+    $src = Join-Path $SourceDir $f
+    if (-not (Test-Path $src)) {
+        throw "缺少脚本文件：$src"
+    }
+    Copy-Item -Path $src -Destination (Join-Path $TargetDir "scripts") -Force
+}
 
 Write-Host "技能文件已复制" -ForegroundColor Green
 

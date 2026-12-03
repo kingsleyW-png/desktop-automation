@@ -24,6 +24,8 @@
 2. 安装依赖：`pip install -r requirements.txt`
 3. 重启 WorkBuddy 或在会话中加载技能
 
+> 注意：仓库中 `.py` 脚本平铺在根目录，`install.ps1` 会把它们归入安装后的 `scripts/` 目录。若手动复制，请自行建立 `scripts/` 并移入 5 个 `.py`，以与 `SKILL.md` 中的命令路径一致。
+
 安装后，说"你来操作"即可触发技能，无需重复说明。
 
 ## 快速使用
