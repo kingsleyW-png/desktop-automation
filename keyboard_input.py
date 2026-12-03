@@ -256,7 +256,7 @@ class _KEYBDINPUT(ctypes.Structure):
         ("wScan", wintypes.WORD),
         ("dwFlags", wintypes.DWORD),
         ("time", wintypes.DWORD),
-        ("dwExtraInfo", ctypes.c_ulonglong),  # ULONG_PTR，64 位下 8 字节
+        ("dwExtraInfo", ctypes.c_size_t),  # ULONG_PTR（32/64 位自适应）
     ]
 
 
@@ -267,8 +267,29 @@ class _MOUSEINPUT(ctypes.Structure):
         ("mouseData", wintypes.DWORD),
         ("dwFlags", wintypes.DWORD),
         ("time", wintypes.DWORD),
-        ("dwExtraInfo", ctypes.c_ulonglong),
+        ("dwExtraInfo", ctypes.c_size_t),
     ]
+
+
+class _GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND),
+        ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND),
+        ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND),
+        ("hwndCaret", wintypes.HWND),
+        ("rcCaret", wintypes.RECT),
+    ]
+
+
+if u is not None:
+    u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    u.GetWindowThreadProcessId.restype = wintypes.DWORD
+    u.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
+    u.GetGUIThreadInfo.restype = wintypes.BOOL
 
 
 class _INPUT_UNION(ctypes.Union):
@@ -280,18 +301,24 @@ class _INPUT(ctypes.Structure):
 
 
 def _send_unicode_text(text: str) -> bool:
-    """用 SendInput + KEYEVENTF_UNICODE 逐字发送（支持中文等非 ASCII）。
+    """用 SendInput + KEYEVENTF_UNICODE 逐码元发送（支持中文与 Emoji）。
 
-    每个字符发按下/抬起两个 INPUT；返回 True 当且仅当全部事件都被接受。
+    先编码为 UTF-16LE，对每个 16 位码元（含补充平面 Emoji 的代理对）
+    发送按下/抬起两个 INPUT；返回 True 当且仅当全部事件都被接受。
     非 Windows 或调用失败返回 False，由调用方决定是否走剪贴板后备。
     """
     if u is None or not text:
         return False
     try:
+        utf16 = text.encode("utf-16-le")
+        code_units = [
+            int.from_bytes(utf16[i:i + 2], "little")
+            for i in range(0, len(utf16), 2)
+        ]
         inputs = []
-        for ch in text:
+        for unit in code_units:
             for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
-                ki = _KEYBDINPUT(wVk=0, wScan=ord(ch), dwFlags=flags, time=0, dwExtraInfo=0)
+                ki = _KEYBDINPUT(wVk=0, wScan=unit, dwFlags=flags, time=0, dwExtraInfo=0)
                 inputs.append(_INPUT(type=INPUT_KEYBOARD, u=_INPUT_UNION(ki=ki)))
         arr = (_INPUT * len(inputs))(*inputs)
         u.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
@@ -333,7 +360,7 @@ def list_window_candidates(keyword: str) -> list[dict]:
     """
     try:
         user32 = _require_user32()
-        fg = user32.GetForegroundWindow()
+        fg = int(user32.GetForegroundWindow() or 0)
     except RuntimeError:
         return []
     cands: list[dict] = []
@@ -393,47 +420,66 @@ def find_window(keyword: str) -> int | None:
     return hwnd
 
 
-def find_edit_candidates(hwnd: int) -> list[dict]:
-    """递归枚举 hwnd 的全部后代子控件，返回可见+可用的 Edit 类控件候选。
+def _get_window_focus_hwnd(hwnd: int) -> int:
+    """查询目标窗口所属 GUI 线程的焦点控件句柄（支持跨进程）。
 
-    EnumChildWindows 只枚举直接子级，因此对每个子级再递归一层；
-    排序：获得焦点的优先，其次按控件面积从大到小。
+    Win32 GetFocus() 仅返回当前调用线程的焦点，对外部应用恒为 0；
+    这里改用 GetWindowThreadProcessId + GetGUIThreadInfo 跨进程获取。
+    """
+    if u is None:
+        return 0
+    try:
+        tid = u.GetWindowThreadProcessId(hwnd, None)
+        if not tid:
+            return 0
+        info = _GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(_GUITHREADINFO)
+        if u.GetGUIThreadInfo(tid, ctypes.byref(info)):
+            return int(info.hwndFocus or 0)
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
+def find_edit_candidates(hwnd: int) -> list[dict]:
+    """枚举 hwnd 的全部后代子控件，返回可见+可用的 Edit 类控件候选。
+
+    Win32 EnumChildWindows 本身即递归枚举全部后代子控件，无需再手动递归，
+    同时按 hwnd 去重；排序：目标线程内获得焦点的优先，其次按面积从大到小。
     """
     try:
         user32 = _require_user32()
     except RuntimeError:
         return []
+    focus_hwnd = _get_window_focus_hwnd(hwnd)
     found: list[dict] = []
-    procs: list = []  # 持有回调对象，防止枚举期间被 GC 回收
+    seen: set[int] = set()
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
-    def walk(parent: int) -> None:
-        proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-        def cb(h, _):
-            buf = ctypes.create_unicode_buffer(256)
-            user32.GetClassNameW(h, buf, 256)
-            if "Edit" in buf.value:
-                if bool(user32.IsWindowVisible(h)) and bool(user32.IsWindowEnabled(h)):
-                    r = wintypes.RECT()
-                    user32.GetWindowRect(h, ctypes.byref(r))
-                    area = max(0, r.right - r.left) * max(0, r.bottom - r.top)
-                    found.append({
-                        "hwnd": int(h),
-                        "class": buf.value,
-                        "visible": True,
-                        "enabled": True,
-                        "focused": int(user32.GetFocus()) == int(h),
-                        "rect": [r.left, r.top, r.right, r.bottom],
-                        "area": area,
-                    })
-            walk(h)  # 递归：子控件的子控件
+    def cb(h, _):
+        ih = int(h)
+        if ih in seen:
             return True
+        seen.add(ih)
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(h, buf, 256)
+        if "Edit" in buf.value:
+            if bool(user32.IsWindowVisible(h)) and bool(user32.IsWindowEnabled(h)):
+                r = wintypes.RECT()
+                user32.GetWindowRect(h, ctypes.byref(r))
+                area = max(0, r.right - r.left) * max(0, r.bottom - r.top)
+                found.append({
+                    "hwnd": ih,
+                    "class": buf.value,
+                    "visible": True,
+                    "enabled": True,
+                    "focused": focus_hwnd != 0 and focus_hwnd == ih,
+                    "rect": [r.left, r.top, r.right, r.bottom],
+                    "area": area,
+                })
+        return True
 
-        p = proc(cb)
-        procs.append(p)
-        user32.EnumChildWindows(parent, p, 0)
-
-    walk(hwnd)
+    user32.EnumChildWindows(hwnd, proc(cb), 0)
     found.sort(key=lambda d: (not d["focused"], -d["area"]))
     return found
 
@@ -464,7 +510,7 @@ def _activate_window(hwnd: int, timeout: float = ACTIVATE_TIMEOUT_S) -> dict:
         if user32.SetForegroundWindow(hwnd):
             set_ok = True
         while time.time() < deadline:
-            fg = int(user32.GetForegroundWindow())
+            fg = int(user32.GetForegroundWindow() or 0)
             if fg == int(hwnd):
                 time.sleep(FOCUS_SETTLE_S)
                 return {
@@ -472,7 +518,7 @@ def _activate_window(hwnd: int, timeout: float = ACTIVATE_TIMEOUT_S) -> dict:
                     "active": True, "set_foreground_returned": set_ok,
                 }
             time.sleep(ACTIVATE_POLL_INTERVAL_S)
-    fg = int(user32.GetForegroundWindow())
+    fg = int(user32.GetForegroundWindow() or 0)
     return {
         "ok": False, "hwnd": int(hwnd), "foreground": fg, "active": False,
         "set_foreground_returned": set_ok,
@@ -605,7 +651,7 @@ def _save_clipboard() -> dict:
     if pyperclip is not None:
         try:
             text = pyperclip.paste()
-            if isinstance(text, str):
+            if isinstance(text, str) and text != "":
                 return {"text": text, "had_text": True}
         except Exception:  # noqa: BLE001
             pass
@@ -613,26 +659,32 @@ def _save_clipboard() -> dict:
         try:
             user32 = ctypes.windll.user32  # type: ignore[attr-defined]
             kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-            if user32.OpenClipboard(None) and user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
-                handle = user32.GetClipboardData(CF_UNICODETEXT)
+            if user32.OpenClipboard(None):
                 try:
-                    ptr = kernel32.GlobalLock(handle)
-                    if ptr:
-                        try:
-                            return {"text": ctypes.wstring_at(ptr), "had_text": True}
-                        finally:
-                            kernel32.GlobalUnlock(handle)
+                    if user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+                        handle = user32.GetClipboardData(CF_UNICODETEXT)
+                        if handle:
+                            ptr = kernel32.GlobalLock(handle)
+                            if ptr:
+                                try:
+                                    return {"text": ctypes.wstring_at(ptr), "had_text": True}
+                                finally:
+                                    kernel32.GlobalUnlock(handle)
                 finally:
                     user32.CloseClipboard()
-            else:
-                user32.CloseClipboard()
         except Exception:  # noqa: BLE001
             pass
     return {"text": None, "had_text": False}
 
 
 def _restore_clipboard(saved: dict) -> tuple[bool, str | None]:
-    """恢复 _save_clipboard() 保存的内容；返回 (是否成功, 错误信息)。"""
+    """恢复 _save_clipboard() 保存的内容；返回 (是否成功, 错误信息)。
+
+    原剪贴板没有文本（如原本是图片或文件）时，不再用空字符串覆盖，
+    避免意外清空用户的非文本剪贴板。
+    """
+    if not saved.get("had_text"):
+        return False, "原剪贴板无文本内容（可能为图片/文件或为空），未覆盖"
     if pyperclip is None:
         return False, "pyperclip 不可用，无法恢复剪贴板"
     try:
@@ -720,7 +772,7 @@ def write_text(keyword: str, text: str, focus_point: tuple[int, int] | None = No
         pyautogui.click(focus_point[0], focus_point[1])
         time.sleep(FOCUS_SETTLE_S)
         try:
-            fg = int(_require_user32().GetForegroundWindow())
+            fg = int(_require_user32().GetForegroundWindow() or 0)
         except RuntimeError:
             fg = 0
         if fg != int(hwnd):
@@ -753,7 +805,7 @@ def keys_text(text: str, keyword: str | None = None, hwnd: int | None = None) ->
                     "error": (err or {}).get("error", "未找到窗口"),
                     "candidates": (err or {}).get("candidates")}
     if u is not None:
-        fg = int(u.GetForegroundWindow())
+        fg = int(u.GetForegroundWindow() or 0)
         if target is not None:
             if fg != int(target):
                 activated = _activate_window(target)

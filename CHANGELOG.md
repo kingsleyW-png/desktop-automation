@@ -5,6 +5,47 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-03
+
+### Fixed
+
+- **MCP server**: `mouse_move` / `mouse_click` / `mouse_drag` / `mouse_scroll`
+  under `dry_run=true` now return `ok=true` (`isError=false`) instead of
+  falsely failing the 2px landing check; exposed `ui_check` (`verify_region`)
+  as the 17th MCP tool so MCP clients can perform pre-send verification
+  (Core Rule 2); added `list_tools` alias alongside `load_tools`.
+- **Packaging & doctor**: added missing `config` module to
+  `pyproject.toml` `[tool.setuptools] py-modules`; added `mcp_server.py`
+  to `desktop_automation.py` `EXPECTED_SCRIPTS`; pretty-printed
+  `tools.json` and `mcp.example.json`.
+- **Protected directories (`trash`)**: resolved configured `protected_dirs`
+  entries with `.resolve()` and narrowed `Path.home()` protection to direct
+  top-level files inside the home directory (so nested temp/project folders
+  under `C:\Users\<user>` are no longer falsely treated as protected, while
+  `Desktop` / `Downloads` / `Documents` and custom dirs still protect their
+  full subtrees).
+- **`ui_detect.py`**: `atomic_flow` now calls
+  `pool.shutdown(wait=False, cancel_futures=True)` on `FutureTimeoutError`
+  so timed-out steps return immediately instead of blocking on thread exit;
+  `grid_centers` makes `expected_pitch` optional (`None` by default,
+  `--expected-pitch` on CLI) so regular grids work across DPI scales.
+- **`keyboard_input.py`**: removed redundant recursion in
+  `find_edit_candidates` (`EnumChildWindows` already traverses all
+  descendants) and switched focus detection from thread-local `GetFocus()`
+  to cross-process `GetGUIThreadInfo`; guarded `OpenClipboard`/`CloseClipboard`
+  and prevented `_restore_clipboard` from wiping non-text clipboards;
+  encoded `_send_unicode_text` as UTF-16LE code units (supporting Emoji
+  surrogate pairs) with architecture-independent `c_size_t` `dwExtraInfo`;
+  guarded `GetForegroundWindow() or 0`.
+- **`dpi_utils.py`**: `ensure_dpi_awareness` now tries true Per-Monitor V2
+  (`SetProcessDpiAwarenessContext(-4)`), checks `SetProcessDpiAwareness(2)`
+  `HRESULT` return values, and falls back to `SetProcessDPIAware()`.
+- **Docs & tests**: synced `-Force`, `SendMessageTimeoutW`, `highlight_row`,
+  and `verify_region` docs; made `tests/test_precision.py` pass cleanly on
+  Windows as well as Linux; added unit tests for `mcp_server.py`,
+  `atomic_flow` timeout, high-DPI `grid_centers`, home-dir protection,
+  clipboard preservation, and Emoji UTF-16LE encoding.
+
 ### Changed
 
 - Generalized the skill for any user and any agent host. `SKILL.md` and

@@ -31,7 +31,7 @@ import os
 import sys
 
 SERVER_NAME = "desktop-automation"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.2.1"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 _TOOLS_CACHE: list[dict] | None = None
@@ -96,7 +96,7 @@ def _fallback_tools() -> list[dict]:
     """Minimal built-in tool list, used only when tools.json is missing.
 
     Kept deliberately small: name, description and the required arguments
-    of each of the 16 tools this server can dispatch.
+    of each of the 17 tools this server can dispatch.
     """
     def tool(name: str, description: str,
              props: dict | None = None, required: list | None = None) -> dict:
@@ -140,6 +140,9 @@ def _fallback_tools() -> list[dict]:
         tool("ui_highlight", "Detect the highlighted row of a list in a screenshot.",
              {"image": string, "box": string, "color": string,
               "threshold": integer}, ["image", "box"]),
+        tool("ui_check", "Verify that expected content has appeared in a screenshot region before sending.",
+             {"image": string, "box": string, "mode": string, "color": string,
+              "threshold": number}, ["image", "box"]),
         tool("desktop_scan", "Read-only scan of a directory (top-level files only).",
              {"target": string,
               "ext": {"type": "array", "items": {"type": "string"}},
@@ -183,6 +186,10 @@ def load_tools() -> list[dict]:
     return _TOOLS_CACHE
 
 
+# Alias for callers / tests expecting list_tools().
+list_tools = load_tools
+
+
 def _import(module_name: str):
     """Import a sibling module lazily (inside a handler only)."""
     _ensure_repo_on_path()
@@ -213,13 +220,17 @@ def _as_bool(value, default: bool = False) -> bool:
 def _mouse_result(result: dict) -> dict:
     """Wrap a mouse_controller result (which has no 'ok') in {ok, ...}.
 
-    'landed' is the success signal: when the mouse did not end up within
-    2px of the target, the call ran but did not achieve its goal.
+    'landed' is the success signal for real moves: when the mouse did
+    not end up within 2px of the target, the call ran but did not
+    achieve its goal. Under dry_run no movement happens, so a preview
+    always succeeds (ok=True) even when the current cursor is elsewhere.
     """
+    dry_run = bool(result.get("dry_run", False))
     landed = result.get("landed", True)
-    wrapped = {"ok": bool(landed)}
+    ok = True if dry_run else bool(landed)
+    wrapped = {"ok": ok}
     wrapped.update(result)
-    if not landed:
+    if not ok:
         wrapped["error"] = (
             "mouse did not land within 2px of the target "
             f"(error_px={result.get('error_px')})"
@@ -359,6 +370,52 @@ def handle_ui_highlight(args: dict) -> dict:
     return {"ok": True, **result}
 
 
+def handle_ui_check(args: dict) -> dict:
+    image_path = str(_require(args, "image"))
+    box = str(_require(args, "box"))
+    mode = str(args.get("mode") or "content")
+    color_name = args.get("color")
+    threshold = args.get("threshold")
+    if threshold is not None:
+        threshold = float(threshold)
+    ud = _import("ui_detect")
+    color = None
+    if color_name is not None:
+        cname = str(color_name)
+        if cname == "content":
+            mode = "content"
+            color = None
+        else:
+            colors = getattr(ud, "COLORS", {})
+            if cname not in colors:
+                raise ValueError(
+                    f"unknown color: {color_name}, expected one of "
+                    f"{sorted(colors) + ['content']}")
+            color = colors[cname]
+            mode = "emoji"
+    elif mode not in ("content", "emoji"):
+        raise ValueError(f"unknown mode: {mode}, expected 'content' or 'emoji'")
+    try:
+        from PIL import Image
+    except ImportError:
+        return _error("Pillow is not installed, cannot load the image")
+    try:
+        image = Image.open(image_path)
+    except (OSError, ValueError) as exc:
+        return _error(f"cannot open image {image_path!r}: {exc}")
+    try:
+        result = ud.verify_region(
+            image, box, color=color, threshold=threshold, mode=mode)
+    finally:
+        try:
+            image.close()
+        except Exception:
+            pass
+    if not isinstance(result, dict):
+        return _error(f"verify_region returned an unexpected value: {result!r}")
+    return {"ok": True, **result}
+
+
 def handle_desktop_scan(args: dict) -> dict:
     target = str(_require(args, "target"))
     exts = args.get("ext", args.get("exts"))
@@ -435,6 +492,7 @@ _HANDLERS = {
     "keyboard_read": handle_keyboard_read,
     "ui_window": handle_ui_window,
     "ui_highlight": handle_ui_highlight,
+    "ui_check": handle_ui_check,
     "desktop_scan": handle_desktop_scan,
     "desktop_screenshot": handle_desktop_screenshot,
     "clipboard_get": handle_clipboard_get,

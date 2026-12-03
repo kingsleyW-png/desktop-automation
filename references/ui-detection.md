@@ -66,12 +66,15 @@ state judgement.
 ## How the detection works
 
 - `parse_box` rejects negative coordinates and inverted boxes.
-- `highlight_row` takes the longest colour segment when there are
-  several candidates.
+- `highlight_row` takes the colour segment with the most matching pixels
+  when there are several candidates.
 - `grid_centers` drops outliers by median spacing, so a partially
-  visible row does not skew the grid.
-- `verify_region` counts matching pixels in a region against a colour
-  spec and a threshold.
+  visible row does not skew the grid; pass `--expected-pitch` only when
+  you want to enforce a fixed pixel pitch.
+- `verify_region` defaults to `mode="content"` (fraction of pixels
+  differing from the modal background colour, default threshold 0.5%);
+  pass `--mode emoji` or `--color yellow` to match a specific colour
+  spec instead.
 - `wait_for_change` samples the region repeatedly up to a timeout
   instead of trusting a single comparison.
 - `atomic_flow` runs a multi-step popup interaction in one process.

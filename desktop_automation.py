@@ -79,6 +79,7 @@ EXPECTED_SCRIPTS = [
     "dpi_utils.py",
     "detached_launcher.py",
     "config.py",
+    "mcp_server.py",
 ]
 MIN_PYTHON = (3, 10)
 
@@ -102,10 +103,28 @@ def _effective_protected_dirs() -> set[Path]:
         try:
             dirs = _load_config(path=_CONFIG_PATH).get("protected_dirs")
             if isinstance(dirs, list) and dirs:
-                return {Path(str(d)).expanduser() for d in dirs}
+                return {Path(str(d)).expanduser().resolve() for d in dirs}
         except Exception:  # noqa: BLE001 - bad config falls back silently
             pass
-    return set(PROTECTED_DIRS)
+    return {p.expanduser().resolve() for p in PROTECTED_DIRS}
+
+
+def _is_under_protected(path: Path, protected_dirs: set[Path]) -> bool:
+    """Return True if *path* falls inside a protected directory.
+
+    ``Path.home()`` protects only direct top-level files inside the home
+    directory (not every nested temp/project folder under ``C:\\Users\\<me>``);
+    all other protected directories (Desktop, Downloads, Documents, or
+    custom directories from config.json) protect their entire subtree.
+    """
+    home = Path.home().resolve()
+    for protected in protected_dirs:
+        if protected == home:
+            if path.parent == home:
+                return True
+        elif path.is_relative_to(protected):
+            return True
+    return False
 
 
 def _effective_batch_limit() -> int:
@@ -446,7 +465,7 @@ def move_to_trash(
         if p.is_dir():
             results["failed"].append({"path": str(p), "reason": "拒绝删除目录"})
             continue
-        if any(p.is_relative_to(protected) for protected in protected_dirs):
+        if _is_under_protected(p, protected_dirs):
             if not allow_protected:
                 results["failed"].append(
                     {

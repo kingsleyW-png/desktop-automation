@@ -180,8 +180,8 @@ WorkBuddy-specific notes; the rules above apply on any host.
 
 - Install with `install.ps1` (PowerShell), which copies the repo into
   `~/.workbuddy/skills/desktop-automation/` and creates a `.venv` there.
-  Without `--force` it refuses to overwrite an existing install; with
-  `--force` it backs the existing directory up first.
+  Without `-Force` it refuses to overwrite an existing install; with
+  `-Force` it backs the existing directory up first.
 - GUI programs must be launched via the host's background-task mechanism
   (see "Launching GUI programs"); a plain command's child process is
   reclaimed when the command ends.
@@ -213,8 +213,10 @@ Precision patch (P0 fixes; details in each script's docstring):
   multi-monitor virtual screen, click coordinates must be given as a
   pair, and the landing position is verified after a move.
 - **UI detection**: `parse_box` rejects negative coordinates and
-  inverted boxes; `highlight_row` takes the longest segment when there
-  are several candidates; `grid_centers` drops outliers by median spacing.
+  inverted boxes; `highlight_row` takes the segment with the most
+  matching pixels when there are several candidates; `grid_centers`
+  drops outliers by median spacing (and works across DPI scales unless
+  `--expected-pitch` is set).
 - **Launcher correction**: `DETACHED_PROCESS` was proven by experiment
   not to keep a process alive across commands; the real mechanism is
   hosting by the agent host's background task. `launch` checks that the
@@ -222,9 +224,10 @@ Precision patch (P0 fixes; details in each script's docstring):
   for about 1 second to confirm the process is alive; `check` gained
   `--pid` for exact checks (returns pid / create_time / exe).
 - **Installer**: `install.ps1` no longer deletes an existing target
-  directory without `--force`; with `--force` it backs up first, then
-  overwrites. It copies all documentation
-  (`SKILL.md`, `README.md`, `TEST_REPORT.md`) and requires Python >= 3.10.
+  directory without `-Force`; with `-Force` it backs up first, then
+  overwrites. It copies all documentation and scripts (including
+  `dpi_utils.py`, `config.py`, `mcp_server.py`, and `references/`) and
+  requires Python >= 3.10.
 
 ## Verification record
 

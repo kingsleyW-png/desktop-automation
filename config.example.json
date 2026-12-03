@@ -1,5 +1,5 @@
 {
-  "_comment": "Example configuration for desktop-automation. Copy this file to config.json next to the scripts and edit the values. JSON has no comments, so this _comment field explains each section in English. All sections are optional: any missing section falls back to the built-in defaults in config.py, and a missing or malformed config.json never crashes the tools.",
+  "_comment": "Example configuration for desktop-automation. Copy this file to config.json next to the scripts and edit the values. All sections are optional: missing sections fall back to defaults in config.py. Currently active sections: protected_dirs, trash.batch_limit, colour_thresholds, verify_region.min_proportion. Reserved for future use: allowed_apps, require_confirm_actions, dpi.",
   "allowed_apps": [
     "WeChat"
   ],

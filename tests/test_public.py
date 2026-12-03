@@ -288,46 +288,100 @@ class TestTrashConfigWiring(unittest.TestCase):
 
 
 # ======================================================================
-# tools.json / mcp_server.py — only when the owning subagent created them
+# tools.json / mcp_server.py
 # ======================================================================
 class TestSiblingArtifacts(unittest.TestCase):
     def test_tools_json_is_valid_when_present(self):
         path = REPO_ROOT / "tools.json"
-        if not path.exists():
-            self.skipTest("tools.json not created yet (owned by another subagent)")
+        self.assertTrue(path.exists())
         data = json.loads(path.read_text(encoding="utf-8"))
-        self.assertIsInstance(data, (dict, list))
+        self.assertIsInstance(data, dict)
+        self.assertIn("tools", data)
 
-    def test_mcp_server_tools_list_when_present(self):
-        path = REPO_ROOT / "mcp_server.py"
-        if not path.exists():
-            self.skipTest("mcp_server.py not created yet (owned by another subagent)")
-        spec = importlib.util.spec_from_file_location("mcp_server", path)
-        module = importlib.util.module_from_spec(spec)
-        try:
-            spec.loader.exec_module(module)
-        except ImportError as exc:
-            self.skipTest(f"mcp_server.py cannot be imported here: {exc}")
-        # Look for a tools/list style entry point without assuming its name.
-        candidates = [
-            getattr(module, name, None)
-            for name in ("list_tools", "get_tools", "tools_list", "listTools")
+    def test_mcp_server_tools_list_matches_tools_json(self):
+        import mcp_server as ms
+
+        ms._TOOLS_CACHE = None
+        tools = ms.list_tools()
+        self.assertIsInstance(tools, list)
+        manifest = json.loads(
+            (REPO_ROOT / "tools.json").read_text(encoding="utf-8")
+        )
+        expected = [
+            t["name"] for t in manifest["tools"] if t.get("mcp_exposed")
         ]
-        tools = getattr(module, "TOOLS", None)
-        result = None
-        if isinstance(tools, list):
-            result = tools
-        else:
-            for fn in candidates:
-                if callable(fn):
-                    try:
-                        result = fn()
-                    except TypeError:
-                        continue
-                    break
-        if result is None:
-            self.skipTest("mcp_server.py has no discoverable tools/list entry point")
-        self.assertIsInstance(result, list)
+        self.assertEqual([t["name"] for t in tools], expected)
+        self.assertIn("ui_check", expected)
+        # Every exposed tool must have a registered handler.
+        for name in expected:
+            self.assertIn(name, ms._HANDLERS)
+
+    def test_mcp_server_initialize_and_ping(self):
+        import mcp_server as ms
+
+        init = ms._handle_request({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05"},
+        })
+        self.assertEqual(init["id"], 1)
+        self.assertEqual(init["result"]["serverInfo"]["name"], "desktop-automation")
+        ping = ms._handle_request({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+        self.assertEqual(ping["result"], {})
+
+    def test_mcp_server_mouse_dry_run_is_not_error(self):
+        import mcp_server as ms
+
+        pyautogui_mock.position.return_value = (10, 10)
+        with mock.patch("dpi_utils.virtual_screen",
+                        return_value=(0, 0, 1920, 1080)):
+            resp = ms._handle_request({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {
+                    "name": "mouse_move",
+                    "arguments": {"x": 500, "y": 500, "dry_run": True},
+                },
+            })
+        self.assertFalse(resp["result"]["isError"])
+        payload = json.loads(resp["result"]["content"][0]["text"])
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["dry_run"])
+        self.assertNotIn("error", payload)
+
+    def test_mcp_server_ui_check_tool(self):
+        if importlib.util.find_spec("PIL") is None:
+            self.skipTest("Pillow is not installed")
+        import mcp_server as ms
+        from PIL import Image, ImageDraw
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "shot.png"
+            img = Image.new("RGB", (100, 100), "white")
+            ImageDraw.Draw(img).rectangle([10, 10, 40, 40], fill=(20, 20, 20))
+            img.save(img_path)
+            resp = ms._handle_request({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {
+                    "name": "ui_check",
+                    "arguments": {
+                        "image": str(img_path),
+                        "box": "0,0,100,100",
+                    },
+                },
+            })
+        self.assertFalse(resp["result"]["isError"])
+        payload = json.loads(resp["result"]["content"][0]["text"])
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["passed"])
+        self.assertEqual(payload["mode"], "content")
+
+    def test_mcp_server_unknown_tool_returns_rpc_error(self):
+        import mcp_server as ms
+
+        resp = ms._handle_request({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": "no_such_tool", "arguments": {}},
+        })
+        self.assertEqual(resp["error"]["code"], -32602)
 
 
 # Windows-only: skip cleanly on Linux

@@ -1,1 +1,14 @@
-{"_comment":"MCP client configuration for desktop-automation. Replace /absolute/path/to/desktop-automation with the real absolute path of your checkout (the folder containing mcp_server.py), on every machine. The server is pure Python stdlib: it needs only 'python' on PATH, no extra packages, and no Windows-only imports at start-up (tools/list works on Linux too; the mouse/keyboard/UI tools themselves need Windows). For Claude Desktop this file goes in the 'mcpServers' section of claude_desktop_config.json; for Cursor, use the same 'mcpServers' object in the MCP settings.","_comment_python":"Use 'python' if the Python that owns the repo dependencies is the default one; otherwise put the full path to that interpreter here, e.g. 'C:/Python312/python.exe' or '/usr/bin/python3'. On Windows, prefer the full interpreter path.","mcpServers":{"desktop-automation":{"_comment_args":"Single argument: the absolute path to mcp_server.py in your checkout. Do not use a relative path: MCP clients start the server with an unpredictable working directory.","args":["/absolute/path/to/desktop-automation/mcp_server.py"],"command":"python","env":{}}}}
+{
+  "_comment": "MCP client configuration for desktop-automation. Replace /absolute/path/to/desktop-automation with the real absolute path of your checkout (the folder containing mcp_server.py), on every machine. The server is pure Python stdlib: it needs only 'python' on PATH, no extra packages, and no Windows-only imports at start-up (tools/list works on Linux too; the mouse/keyboard/UI tools themselves need Windows). For Claude Desktop this file goes in the 'mcpServers' section of claude_desktop_config.json; for Cursor, use the same 'mcpServers' object in the MCP settings.",
+  "_comment_python": "Use 'python' if the Python that owns the repo dependencies is the default one; otherwise put the full path to that interpreter here, e.g. 'C:/Python312/python.exe' or '/usr/bin/python3'. On Windows, prefer the full interpreter path.",
+  "mcpServers": {
+    "desktop-automation": {
+      "_comment_args": "Single argument: the absolute path to mcp_server.py in your checkout. Do not use a relative path: MCP clients start the server with an unpredictable working directory.",
+      "args": [
+        "/absolute/path/to/desktop-automation/mcp_server.py"
+      ],
+      "command": "python",
+      "env": {}
+    }
+  }
+}

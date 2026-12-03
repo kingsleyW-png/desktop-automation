@@ -585,26 +585,36 @@ def _regular_centers(centers: list[int]) -> tuple[list[int], list[int], float | 
 
 
 def grid_centers(image, box, color: dict = EMOJI_YELLOW,
-                 threshold: int = 15, gap: int = 4) -> dict:
+                 threshold: int = 15, gap: int = 4,
+                 expected_pitch: float | None = None) -> dict:
     """检测规则网格（如表情面板）的行列中心（解决 E4）。
 
-    校验行列间距中位数（实测约 44px），剔除偏离中位数 >25% 的离群中心，
-    过滤后要求至少 2 行 2 列，否则 valid=False。
+    按各轴中位间距剔除偏离 >25% 的离群中心，过滤后要求至少 2 行 2 列，
+    否则 valid=False。默认不强绑固定像素间距（以兼容 150%/200% DPI 屏幕
+    及其他应用）；传入 expected_pitch（如 44）时额外校验中位间距在其
+    ±25% 以内。
 
-    实测微信表情面板：10 列中心 696..1092、5 行中心 226..402，间距 44 px；
-    第一行第一列即黄脸「微笑」。行列中心先经 _regular_centers 按
-    中位间距校验，间距异常的离群点会被剔除并报告在 rejected_* 中。
+    实测微信表情面板（96 DPI）：10 列中心 696..1092、5 行中心 226..402，
+    间距 44 px；第一行第一列即黄脸「微笑」。行列中心先经 _regular_centers
+    按中位间距校验，间距异常的离群点会被剔除并报告在 rejected_* 中。
     """
     data = color_segments(image, box, color, threshold, gap)
     cols, rejected_cols, col_pitch = _regular_centers(data["cols"])
     rows, rejected_rows, row_pitch = _regular_centers(data["rows"])
     pitch_ok = True
-    for pitch in (col_pitch, row_pitch):
-        if pitch is not None and abs(pitch - GRID_EXPECTED_PITCH_PX) > \
-                GRID_OUTLIER_TOLERANCE * GRID_EXPECTED_PITCH_PX:
-            pitch_ok = False
+    if expected_pitch is not None:
+        for pitch in (col_pitch, row_pitch):
+            if pitch is not None and abs(pitch - expected_pitch) > \
+                    GRID_OUTLIER_TOLERANCE * expected_pitch:
+                pitch_ok = False
     valid = (len(cols) >= GRID_MIN_COLS and len(rows) >= GRID_MIN_ROWS and pitch_ok)
     first = [cols[0], rows[0]] if cols and rows else None
+    hint = ""
+    if not valid:
+        if expected_pitch is not None and not pitch_ok:
+            hint = f"网格校验失败：间距偏离期望 {expected_pitch}px 超过 25%，不要据此点击"
+        else:
+            hint = "网格校验失败：规则行列不足 2 个，不要据此点击"
     return {
         "cols": cols,
         "rows": rows,
@@ -612,12 +622,11 @@ def grid_centers(image, box, color: dict = EMOJI_YELLOW,
         "matched_pixels": data["matched_pixels"],
         "col_pitch": col_pitch,
         "row_pitch": row_pitch,
-        "expected_pitch": GRID_EXPECTED_PITCH_PX,
+        "expected_pitch": expected_pitch,
         "valid": valid,
         "rejected_cols": rejected_cols,
         "rejected_rows": rejected_rows,
-        "hint": "" if valid else
-                "网格校验失败：行列不足 2 个或间距偏离实测 44px 超过 25%，不要据此点击",
+        "hint": hint,
     }
 
 
@@ -779,17 +788,23 @@ def atomic_flow(steps: list, step_timeout: float | None = None) -> dict:
         else:
             name, fn = item[0], item[1]
             timeout = step_timeout
+        pool = ThreadPoolExecutor(max_workers=1)
+        timed_out = False
         try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(fn)
-                try:
-                    result = future.result(timeout=timeout)
-                except FutureTimeoutError:
-                    return {"ok": False, "failed_step": name,
-                            "error": f"步骤超时（>{timeout}s）", "results": results}
+            future = pool.submit(fn)
+            try:
+                result = future.result(timeout=timeout)
+            except FutureTimeoutError:
+                timed_out = True
+                pool.shutdown(wait=False, cancel_futures=True)
+                return {"ok": False, "failed_step": name,
+                        "error": f"步骤超时（>{timeout}s）", "results": results}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "failed_step": name, "error": repr(exc),
                     "results": results}
+        finally:
+            if not timed_out:
+                pool.shutdown(wait=True)
         results.append({"step": name, "result": result})
         if result is None:
             return {"ok": False, "failed_step": name,
@@ -858,6 +873,8 @@ def main() -> None:
     p_grid.add_argument("color", nargs="?", default=None, help="位置颜色（兼容旧用法）")
     p_grid.add_argument("--color", dest="color_flag", choices=list(COLORS), default=None)
     p_grid.add_argument("--threshold", type=int, default=15)
+    p_grid.add_argument("--expected-pitch", type=float, default=None,
+                        help="可选期望行列间距（px），指定时校验中位间距在其 ±25% 内")
 
     p_check = sub.add_parser("check", help="校验区域是否出现预期内容")
     p_check.add_argument("image")
@@ -886,7 +903,8 @@ def main() -> None:
     elif args.command == "grid":
         color, _mode = _resolve_color(args.color, args.color_flag, "emoji")
         out = grid_centers(_load_image(args.image), args.box,
-                           color or EMOJI_YELLOW, args.threshold)
+                           color or EMOJI_YELLOW, args.threshold,
+                           expected_pitch=args.expected_pitch)
     elif args.command == "check":
         color, mode = _resolve_color(args.color, args.color_flag, args.mode)
         out = verify_region(_load_image(args.image), args.box, color,

@@ -19,11 +19,13 @@ keyboard_input.py keys <text> [--window <keyword>]  # simulated keystrokes
 ## Reliability order (highest first)
 
 1. **API direct write (`api`)** — preferred default. Writes the control's
-   text with Windows `WM_SETTEXT` via `SendMessageW`; it does not depend
-   on window focus and supports non-ASCII text. Note it **replaces** the
-   control's whole text; use `api-append` (or `api --append`) to append.
+   text with Windows `WM_SETTEXT` via `SendMessageTimeoutW` (2s timeout,
+   `SMTO_ABORTIFHUNG`); it does not depend on window focus and supports
+   non-ASCII text. Note it **replaces** the control's whole text; use
+   `api-append` (or `api --append`) to append.
    Flow: enumerate windows for a title match → find an Edit child window
-   → `SendMessageW(WM_SETTEXT)` → read back with `WM_GETTEXT` to confirm.
+   → `SendMessageTimeoutW(WM_SETTEXT)` → read back with `WM_GETTEXT` to
+   confirm.
 2. **Clipboard paste (`paste`, or `write`'s automatic fallback)** —
    supports non-ASCII text but depends on the target window having focus.
    `paste_text` saves the current clipboard content and restores it

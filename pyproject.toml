@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "desktop-automation"
-version = "0.2.0"
+version = "0.2.1"
 description = "Safe, precision-first Windows desktop automation: mouse control, keyboard input, UI detection, screenshots, clipboard and detached process launching."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,7 @@ desktop-automation-mcp = "mcp_server:main"
 
 [tool.setuptools]
 py-modules = [
+    "config",
     "desktop_automation",
     "detached_launcher",
     "dpi_utils",

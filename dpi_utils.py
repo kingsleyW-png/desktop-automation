@@ -70,20 +70,38 @@ def is_windows() -> bool:
 def ensure_dpi_awareness() -> bool:
     """让当前进程 DPI 感知，避免高 DPI 缩放下坐标错位。
 
-    优先调用 SetProcessDpiAwareness(2)（PROCESS_PER_MONITOR_DPI_AWARE，
-    即 Per-Monitor V2）；失败则退回 SetProcessDPIAware（系统级感知）。
+    优先级：
+    1. SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+       （真正的 Per-Monitor V2，Win10 1703+）；
+    2. SetProcessDpiAwareness(2)（PROCESS_PER_MONITOR_DPI_AWARE，V1；检查
+       HRESULT 为 S_OK 或 E_ACCESSDENIED）；
+    3. SetProcessDPIAware()（系统级感知）。
     非 Windows 环境直接返回 False，绝不抛异常。
     """
     if _windll is None:
         return False
+    # 1. Per-Monitor V2 (DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == -4)
     try:
-        _shcore.SetProcessDpiAwareness(2)
-        return True
-    except Exception:  # noqa: BLE001 - 已设置过 / 旧系统不支持时走退路
+        fn = getattr(_user32, "SetProcessDpiAwarenessContext", None)
+        if fn is not None:
+            fn.argtypes = [ctypes.c_void_p]
+            fn.restype = ctypes.c_bool
+            if fn(ctypes.c_void_p(-4)):
+                return True
+    except Exception:  # noqa: BLE001 - 旧系统不支持或已设置过时走退路
         pass
+    # 2. Per-Monitor V1 (PROCESS_PER_MONITOR_DPI_AWARE == 2)
+    #    S_OK (0) 表示设置成功；E_ACCESSDENIED (0x80070005 / -2147024891)
+    #    表示进程此前已设置过 DPI 感知。
     try:
-        _user32.SetProcessDPIAware()
-        return True
+        res = int(_shcore.SetProcessDpiAwareness(2))
+        if res in (0, -2147024891, 0x80070005):
+            return True
+    except Exception:  # noqa: BLE001 - 旧系统不支持时走退路
+        pass
+    # 3. System DPI aware fallback
+    try:
+        return bool(_user32.SetProcessDPIAware())
     except Exception:  # noqa: BLE001 - 尽力而为，失败也不影响调用方
         return False
 

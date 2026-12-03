@@ -51,8 +51,8 @@ In PowerShell, from the repository root:
 ```
 
 This copies the skill into `~/.workbuddy/skills/desktop-automation/`
-and creates a `.venv` there with the dependencies. Without `--force`
-it refuses to overwrite an existing install; with `--force` it backs
+and creates a `.venv` there with the dependencies. Without `-Force`
+it refuses to overwrite an existing install; with `-Force` it backs
 the existing directory up first, then overwrites.
 
 ### (b) Claude Code / Cursor

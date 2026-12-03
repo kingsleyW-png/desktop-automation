@@ -192,8 +192,27 @@ class TestTrash(unittest.TestCase):
     def test_symlink_rejected_outright(self):
         target = self._file("target.txt")
         link = self.tmp / "link.txt"
-        link.symlink_to(target)
-        out = da.move_to_trash([str(link)], confirmed=True)
+        created_real_link = False
+        try:
+            link.symlink_to(target)
+            created_real_link = True
+        except OSError:
+            # Windows 上无管理员/开发者模式权限时无法创建真实符号链接，
+            # 改用 patch Path.is_symlink 模拟链接路径，同样验证拒绝逻辑。
+            link.write_bytes(b"placeholder")
+        if created_real_link:
+            out = da.move_to_trash([str(link)], confirmed=True)
+        else:
+            orig_is_symlink = Path.is_symlink
+
+            def fake_is_symlink(p):
+                if p.name == "link.txt":
+                    return True
+                return orig_is_symlink(p)
+
+            with mock.patch.object(Path, "is_symlink", autospec=True,
+                                   side_effect=fake_is_symlink):
+                out = da.move_to_trash([str(link)], confirmed=True)
         self.assertEqual(out["success"], [])
         self.assertIn("符号链接", out["failed"][0]["reason"])
         self.send2trash.assert_not_called()
@@ -226,6 +245,16 @@ class TestTrash(unittest.TestCase):
                                allow_protected=True)
         self.assertEqual(out["success"], [])
         self.assertIn("受保护目录", out["failed"][0]["reason"])
+
+    def test_home_protects_top_level_only_not_nested_temp(self):
+        home = Path.home().resolve()
+        da.PROTECTED_DIRS = {home, home / "Desktop"}
+        nested = self._file("nested.txt")
+        # 位于 home 下的深层临时目录不应被误判为受保护目录。
+        self.assertFalse(da._is_under_protected(nested.resolve(), da._effective_protected_dirs()))
+        # 但 home 直属文件和 Desktop 子树仍受保护。
+        self.assertTrue(da._is_under_protected(home / "direct.txt", da._effective_protected_dirs()))
+        self.assertTrue(da._is_under_protected(home / "Desktop" / "sub" / "a.txt", da._effective_protected_dirs()))
 
     def test_dry_run_lists_without_trashing(self):
         good = self._file()
@@ -373,16 +402,18 @@ class TestMouseController(unittest.TestCase):
         pyautogui_mock.position.return_value = (100, 200)
 
     def test_virtual_screen_validation(self):
-        # Linux 退路：虚拟屏幕为 (0, 0, 1920, 1080)。
-        self.assertEqual(du.virtual_screen(), (0, 0, 1920, 1080))
-        self.assertEqual(du.validate_point(100, 200), (100, 200))
-        with self.assertRaises(ValueError):
-            du.validate_point(1920, 100)
-        with self.assertRaises(ValueError):
-            du.validate_point(-1, 100)
-        self.assertEqual(mc._validate(100, 200), (100, 200))
-        with self.assertRaises(ValueError):
-            mc._validate(5000, 100)
+        # 固定模拟 1920x1080 虚拟屏幕，确保在任意分辨率的 Windows/Linux 上一致。
+        with mock.patch("dpi_utils.virtual_screen",
+                        return_value=(0, 0, 1920, 1080)):
+            self.assertEqual(du.virtual_screen(), (0, 0, 1920, 1080))
+            self.assertEqual(du.validate_point(100, 200), (100, 200))
+            with self.assertRaises(ValueError):
+                du.validate_point(1920, 100)
+            with self.assertRaises(ValueError):
+                du.validate_point(-1, 100)
+            self.assertEqual(mc._validate(100, 200), (100, 200))
+            with self.assertRaises(ValueError):
+                mc._validate(5000, 100)
 
     def test_virtual_screen_negative_coords_legal(self):
         # 左方显示器：虚拟屏幕原点为负时，负 x 是合法坐标。
@@ -501,6 +532,20 @@ class TestUiDetect(unittest.TestCase):
                                 ud.EMOJI_YELLOW, threshold=15)
         self.assertFalse(out2["passed"])
 
+    def test_grid_high_dpi_pitch_valid_by_default_and_rejected_when_expected_set(self):
+        # 150% DPI 下间距约 66px：默认（expected_pitch=None）应判有效；
+        # 显式指定 expected_pitch=44 时才按 ±25% 拒绝。
+        img = _make_image(400, 300)
+        draw = ImageDraw.Draw(img)
+        for cx in (20, 86, 152, 218):
+            for ry in (20, 86, 152):
+                draw.rectangle([cx, ry, cx + 15, ry + 15], fill=self.YELLOW)
+        out = ud.grid_centers(img, "0,0,400,300")
+        self.assertTrue(out["valid"])
+        self.assertEqual(out["col_pitch"], 66)
+        out_strict = ud.grid_centers(img, "0,0,400,300", expected_pitch=44)
+        self.assertFalse(out_strict["valid"])
+
     def test_atomic_flow_stops_on_failed_step(self):
         out = ud.atomic_flow([
             ("ok-step", lambda: {"ok": True}),
@@ -510,6 +555,22 @@ class TestUiDetect(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertEqual(out["failed_step"], "bad-step")
         self.assertEqual(len(out["results"]), 2)
+
+    def test_atomic_flow_timeout_returns_promptly(self):
+        import time
+
+        def slow():
+            time.sleep(2.0)
+            return {"ok": True}
+
+        t0 = time.monotonic()
+        out = ud.atomic_flow([("slow-step", slow, 0.1)])
+        elapsed = time.monotonic() - t0
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["failed_step"], "slow-step")
+        self.assertIn("超时", out["error"])
+        # 超时后不应阻塞等待整个 2 秒线程结束。
+        self.assertLess(elapsed, 0.8)
 
 
 # ======================================================================
@@ -533,7 +594,7 @@ class TestDetachedLauncher(unittest.TestCase):
         proc = mock.Mock(pid=4242)
         with mock.patch.object(dl.subprocess, "Popen",
                                return_value=proc) as popen:
-            out = dl.launch("/bin/true")
+            out = dl.launch(sys.executable)
         self.assertTrue(out["ok"])
         self.assertEqual(out["pid"], 4242)
         self.assertTrue(out["alive"])
@@ -542,7 +603,7 @@ class TestDetachedLauncher(unittest.TestCase):
     def test_launch_oserror_is_json_error(self):
         with mock.patch.object(dl.subprocess, "Popen",
                                side_effect=OSError("boom")):
-            out = dl.launch("/bin/true")
+            out = dl.launch(sys.executable)
         self.assertFalse(out["ok"])
         self.assertIn("boom", out["error"])
 
@@ -551,7 +612,7 @@ class TestDetachedLauncher(unittest.TestCase):
         psutil_mock.Process.return_value.is_running.return_value = False
         with mock.patch.object(dl.subprocess, "Popen",
                                return_value=proc):
-            out = dl.launch("/bin/true")
+            out = dl.launch(sys.executable)
         self.assertFalse(out["alive"])
         self.assertFalse(out["ok"])
 
@@ -747,12 +808,14 @@ class TestKeyboardInput(unittest.TestCase):
     def test_write_text_falls_back_to_clipboard(self):
         # 只有窗口存在且 fallback=="clipboard" 时才降级；粘贴前激活
         # 成功、focus 点击后前台仍是目标窗口，才会走到 paste_text。
-        ki.u.GetForegroundWindow.return_value = 111
-        with mock.patch.object(
-                ki, "api_write",
-                return_value={"ok": False, "method": "api",
-                              "error": "未找到 Edit 控件",
-                              "fallback": "clipboard"}), \
+        fake_u = mock.MagicMock(name="fake_user32")
+        fake_u.GetForegroundWindow.return_value = 111
+        with mock.patch.object(ki, "u", fake_u), \
+                mock.patch.object(
+                    ki, "api_write",
+                    return_value={"ok": False, "method": "api",
+                                  "error": "未找到 Edit 控件",
+                                  "fallback": "clipboard"}), \
                 mock.patch.object(ki, "resolve_window",
                                   return_value=(111, None)), \
                 mock.patch.object(ki, "_activate_window",
@@ -765,6 +828,31 @@ class TestKeyboardInput(unittest.TestCase):
         self.assertEqual(out["method"], "clipboard")
         self.assertTrue(out["ok"])
         pyautogui_mock.click.assert_called_with(10, 20)
+
+    def test_restore_clipboard_does_not_clobber_non_text(self):
+        pyperclip_mock.copy.reset_mock()
+        ok, err = ki._restore_clipboard({"text": None, "had_text": False})
+        self.assertFalse(ok)
+        self.assertIsNotNone(err)
+        pyperclip_mock.copy.assert_not_called()
+
+    def test_send_unicode_text_encodes_emoji_surrogate_pairs(self):
+        captured = []
+
+        def fake_send_input(count, arr, size):
+            captured.append((count, [arr[i].u.ki.wScan for i in range(count)], size))
+            return count
+
+        fake_u = mock.MagicMock(name="fake_user32")
+        fake_u.SendInput.side_effect = fake_send_input
+        with mock.patch.object(ki, "u", fake_u):
+            ok = ki._send_unicode_text("😊")
+        self.assertTrue(ok)
+        self.assertEqual(len(captured), 1)
+        count, scans, _size = captured[0]
+        # 😊 = U+1F60A -> UTF-16LE 代理对 0xD83D, 0xDE0A，每个码元按下+抬起 = 4 个 INPUT
+        self.assertEqual(count, 4)
+        self.assertEqual(scans, [0xD83D, 0xD83D, 0xDE0A, 0xDE0A])
 
     def test_write_text_no_fallback_when_window_missing(self):
         with mock.patch.object(
